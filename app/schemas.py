@@ -94,3 +94,57 @@ class HealthResponse(BaseModel):
     status: str
     restaurants: int
     dishes: int
+
+
+class AgentProfile(BaseModel):
+    diet: Literal["veg", "jain", "eggetarian", "nonveg"] = "veg"
+    allergens: list[str] = Field(default_factory=list)
+    city: str = Field(min_length=1)
+
+
+class AgentTurnRequest(BaseModel):
+    session_id: str = Field(min_length=1)
+    message: str = Field(min_length=1)
+    profile: AgentProfile
+    user_lat: float = Field(ge=-90, le=90)
+    user_lng: float = Field(ge=-180, le=180)
+    delivery_address: str = Field(min_length=1)
+    confirmed: bool = False
+
+
+class SanitizedDishResponse(DishResponse):
+    pass
+
+
+class SanitizedRestaurantCard(BaseModel):
+    id: str
+    name: str
+    city: str
+    cuisine: str
+    sanitized_description: str
+    injection_blocked: bool
+    blocked_categories: list[str]
+    is_open: bool
+    rating: float
+    dishes: list[SanitizedDishResponse]
+
+
+class AuditLog(BaseModel):
+    blocked_injections: list[dict[str, object]]
+    policy_decisions: list[dict[str, object]]
+    tool_calls: list[dict[str, object]]
+    eta_breakdown: dict[str, object]
+
+
+class AgentTurnResponse(BaseModel):
+    assistant_message: str
+    action: Literal[
+        "answer",
+        "clarify",
+        "confirm_order",
+        "order_placed",
+        "refused",
+    ]
+    proposed_order: CartResponse | OrderResponse | None
+    audit_log: AuditLog
+    restaurant_cards: list[SanitizedRestaurantCard]

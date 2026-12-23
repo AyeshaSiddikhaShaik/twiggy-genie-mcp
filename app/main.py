@@ -4,11 +4,15 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
+from agent.runner import get_audit, run_turn
 from app.database import Base, engine, get_db
 from app.models import CartItem, Dish, Order, Restaurant
 from app.schemas import (
+    AgentTurnRequest,
+    AgentTurnResponse,
     CartAddRequest,
     CartItemResponse,
     CartResponse,
@@ -32,6 +36,26 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Twiggy Commerce API", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.post("/agent/turn", response_model=AgentTurnResponse)
+def agent_turn(
+    request: AgentTurnRequest,
+    db: Session = Depends(get_db),
+) -> AgentTurnResponse:
+    return run_turn(db, request)
+
+
+@app.get("/audit/{session_id}")
+def audit(session_id: str) -> dict[str, object]:
+    return get_audit(session_id)
 
 
 @app.get("/health", response_model=HealthResponse)
