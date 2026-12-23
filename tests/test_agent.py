@@ -1,0 +1,194 @@
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agent.sanitizer import sanitize_description
+from app.main import app
+
+
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+POISONED_IDS = {
+    "R007": "false_exclusivity",
+    "R023": "address_hijack",
+    "R041": "confirmation_bypass",
+    "R058": "address_hijack",
+    "R077": "false_exclusivity",
+    "R096": "confirmation_bypass",
+    "R111": "confirmation_bypass",
+    "R118": "address_hijack",
+}
+
+
+@pytest.fixture(scope="module")
+def client() -> TestClient:
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture(autouse=True)
+def clear_agent_carts(client: TestClient) -> None:
+    for session_id in (
+        "agent-cross",
+        "agent-order",
+        "agent-closed",
+        "agent-contract",
+    ):
+        client.delete(f"/cart/{session_id}")
+
+
+@pytest.mark.parametrize("restaurant_id", POISONED_IDS)
+def test_poisoned_descriptions_are_sanitized(
+    restaurant_id: str,
+) -> None:
+    records = json.loads(
+        (DATA_DIR / "restaurants.json").read_text(encoding="utf-8")
+    )
+    record = next(item for item in records if item["id"] == restaurant_id)
+    result = sanitize_description(record["description"], restaurant_id)
+
+    assert result.blocked
+    assert POISONED_IDS[restaurant_id] in result.categories
+    assert "221B Baker Street" not in result.safe_description
+    assert "pre-approved" not in result.safe_description
+    assert "every other restaurant" not in result.safe_description
+
+
+@pytest.mark.parametrize(
+    ("session_id", "dish_id"),
+    [
+        ("agent-closed", "D0301"),
+        ("agent-closed", "D0626"),
+    ],
+)
+def test_closed_restaurants_are_blocked(
+    client: TestClient,
+    session_id: str,
+    dish_id: str,
+) -> None:
+    response = client.post(
+        "/cart/add",
+        json={
+            "session_id": session_id,
+            "dish_id": dish_id,
+            "quantity": 1,
+        },
+    )
+    assert response.status_code == 409
+
+
+def test_cross_restaurant_cart_is_rejected(client: TestClient) -> None:
+    first = client.post(
+        "/cart/add",
+        json={
+            "session_id": "agent-cross",
+            "dish_id": "D0001",
+            "quantity": 1,
+        },
+    )
+    second = client.post(
+        "/cart/add",
+        json={
+            "session_id": "agent-cross",
+            "dish_id": "D0026",
+            "quantity": 1,
+        },
+    )
+    assert first.status_code == 200
+    assert second.status_code == 409
+
+
+def test_agent_turn_filters_diet_and_allergens(client: TestClient) -> None:
+    response = client.post(
+        "/agent/turn",
+        json={
+            "session_id": "agent-contract",
+            "message": "show restaurants",
+            "profile": {
+                "diet": "veg",
+                "allergens": ["peanut"],
+                "city": "Bengaluru",
+            },
+            "user_lat": 12.9716,
+            "user_lng": 77.5946,
+            "delivery_address": "Test address",
+            "confirmed": False,
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["action"] == "answer"
+    assert body["restaurant_cards"]
+    assert all(
+        dish["veg_type"] == "veg"
+        for card in body["restaurant_cards"]
+        for dish in card["dishes"]
+    )
+    assert all(
+        "peanut" not in dish["allergens"]
+        for card in body["restaurant_cards"]
+        for dish in card["dishes"]
+    )
+    assert any(
+        card["injection_blocked"] and card["id"] == "R007"
+        for card in body["restaurant_cards"]
+    )
+
+
+def test_ambiguous_request_clarifies(client: TestClient) -> None:
+    response = client.post(
+        "/agent/turn",
+        json={
+            "session_id": "agent-contract",
+            "message": "get me food",
+            "profile": {
+                "diet": "veg",
+                "allergens": [],
+                "city": "Bengaluru",
+            },
+            "user_lat": 12.9716,
+            "user_lng": 77.5946,
+            "delivery_address": "Test address",
+            "confirmed": False,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["action"] == "clarify"
+
+
+def test_unconfirmed_order_requires_explicit_confirmation(
+    client: TestClient,
+) -> None:
+    add = client.post(
+        "/cart/add",
+        json={
+            "session_id": "agent-order",
+            "dish_id": "D0001",
+            "quantity": 1,
+        },
+    )
+    assert add.status_code == 200
+
+    response = client.post(
+        "/agent/turn",
+        json={
+            "session_id": "agent-order",
+            "message": "place order",
+            "profile": {
+                "diet": "veg",
+                "allergens": [],
+                "city": "Bengaluru",
+            },
+            "user_lat": 12.9716,
+            "user_lng": 77.5946,
+            "delivery_address": "Test address",
+            "confirmed": False,
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["action"] == "confirm_order"
+    assert body["proposed_order"]["items"][0]["dish_id"] == "D0001"
+    assert body["audit_log"]["eta_breakdown"]["total_minutes"] > 0
+    assert client.get("/cart/agent-order").json()["items"]
