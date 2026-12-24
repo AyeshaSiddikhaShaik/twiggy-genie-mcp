@@ -285,7 +285,10 @@ class AgentRunner:
             {"city": request.profile.city},
             "ok",
         )
-        restaurants = self.tools.search_restaurants(city=request.profile.city)
+        restaurants = self.tools.search_restaurants(
+            city=request.profile.city,
+            is_open=True,
+        )
         for restaurant in restaurants:
             sanitized = sanitize_description(
                 restaurant.description,
