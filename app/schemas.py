@@ -124,6 +124,7 @@ class SanitizedRestaurantCard(BaseModel):
     sanitized_description: str
     injection_blocked: bool
     blocked_categories: list[str]
+    blocked_texts: list[str]
     is_open: bool
     rating: float
     dishes: list[SanitizedDishResponse]

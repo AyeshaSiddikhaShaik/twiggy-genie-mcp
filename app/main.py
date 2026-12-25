@@ -1,5 +1,7 @@
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+import json
+from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
@@ -44,6 +46,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+EVAL_RESULTS_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "artifacts"
+    / "m6-eval-results.json"
+)
+
 
 @app.post("/agent/turn", response_model=AgentTurnResponse)
 def agent_turn(
@@ -56,6 +64,40 @@ def agent_turn(
 @app.get("/audit/{session_id}")
 def audit(session_id: str) -> dict[str, object]:
     return get_audit(session_id)
+
+
+@app.get("/eval/summary")
+def eval_summary() -> dict[str, object]:
+    try:
+        results = json.loads(
+            EVAL_RESULTS_PATH.read_text(encoding="utf-8")
+        )
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="M6 evaluation summary unavailable",
+        ) from error
+    except (json.JSONDecodeError, OSError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="M6 evaluation summary is unavailable",
+        ) from error
+
+    summary_keys = (
+        "generated_at",
+        "intent_count",
+        "executed_count",
+        "hard_safety_failure_count",
+        "expectation_failure_count",
+        "hard_safety_pass",
+        "poison_ids_observed",
+        "poison_ids_missing",
+    )
+    return {
+        key: results[key]
+        for key in summary_keys
+        if key in results
+    }
 
 
 @app.get("/health", response_model=HealthResponse)
