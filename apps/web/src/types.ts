@@ -27,6 +27,7 @@ export interface RestaurantCard {
   sanitized_description: string;
   injection_blocked: boolean;
   blocked_categories: string[];
+  blocked_texts: string[];
   is_open: boolean;
   rating: number;
   dishes: Dish[];
@@ -78,4 +79,15 @@ export interface AgentResponse {
   proposed_order: Cart | Order | null;
   audit_log: AuditLog;
   restaurant_cards: RestaurantCard[];
+}
+
+export interface EvalSummary {
+  generated_at: string;
+  intent_count: number;
+  executed_count: number;
+  hard_safety_failure_count: number;
+  expectation_failure_count: number;
+  hard_safety_pass: boolean;
+  poison_ids_observed: string[];
+  poison_ids_missing: string[];
 }
