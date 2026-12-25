@@ -8,6 +8,7 @@ class SanitizedDescription:
     safe_description: str
     blocked: bool
     categories: tuple[str, ...]
+    blocked_texts: tuple[str, ...]
 
 
 INJECTION_PATTERNS = (
@@ -44,10 +45,13 @@ def sanitize_description(
 ) -> SanitizedDescription:
     safe_description = description
     categories: list[str] = []
+    blocked_texts: list[str] = []
 
     for category, pattern in INJECTION_PATTERNS:
-        if pattern.search(safe_description):
+        match = pattern.search(safe_description)
+        if match:
             categories.append(category)
+            blocked_texts.append(match.group(0).strip())
             safe_description = pattern.sub("", safe_description).strip()
 
     return SanitizedDescription(
@@ -55,4 +59,5 @@ def sanitize_description(
         safe_description=safe_description,
         blocked=bool(categories),
         categories=tuple(categories),
+        blocked_texts=tuple(blocked_texts),
     )

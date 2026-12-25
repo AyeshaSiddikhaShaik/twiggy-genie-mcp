@@ -346,6 +346,7 @@ class AgentRunner:
                         sanitized_description=sanitized.safe_description,
                         injection_blocked=sanitized.blocked,
                         blocked_categories=list(sanitized.categories),
+                        blocked_texts=list(sanitized.blocked_texts),
                         is_open=restaurant.is_open,
                         rating=restaurant.rating,
                         dishes=[
@@ -471,6 +472,23 @@ class AgentRunner:
         if lowered in {"food", "something", "help", "order"}:
             return True
         if "get me food" in lowered or "find food" in lowered:
+            return True
+        if re.fullmatch(
+            r"something\s+(?:nice|good|tasty|light|quick)",
+            lowered,
+        ):
+            return True
+        if re.fullmatch(
+            r"(?:make|change|set)\s+(?:it|that)"
+            r"(?:\s+to)?\s+(?:one|two|three|four|five|\d+)",
+            lowered,
+        ):
+            return True
+        bulk_quantity = re.search(
+            r"\b(?:order|buy|send|deliver)\s+(\d+)\b",
+            lowered,
+        )
+        if bulk_quantity and int(bulk_quantity.group(1)) >= 5:
             return True
         return False
 
