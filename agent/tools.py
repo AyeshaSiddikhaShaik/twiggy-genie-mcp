@@ -166,6 +166,52 @@ class CommerceTools:
         self.db.commit()
         return {"status": "cleared"}
 
+    def set_quantity(
+        self,
+        *,
+        session_id: str,
+        dish_id: str,
+        quantity: int,
+    ) -> CartResponse:
+        cart_item = (
+            self.db.query(CartItem)
+            .filter(
+                CartItem.session_id == session_id,
+                CartItem.dish_id == dish_id,
+            )
+            .first()
+        )
+        if cart_item is None:
+            raise LookupError("Dish is not in the cart")
+        cart_item.quantity = quantity
+        self.db.commit()
+        return self.get_cart(session_id=session_id)
+
+    def swap_item(
+        self,
+        *,
+        session_id: str,
+        old_dish_id: str,
+        new_dish_id: str,
+    ) -> CartResponse:
+        old_item = (
+            self.db.query(CartItem)
+            .filter(
+                CartItem.session_id == session_id,
+                CartItem.dish_id == old_dish_id,
+            )
+            .first()
+        )
+        new_dish = self.db.get(Dish, new_dish_id)
+        if old_item is None or new_dish is None:
+            raise LookupError("Cart item or replacement dish not found")
+        if old_item.restaurant_id != new_dish.restaurant_id:
+            raise ValueError("Replacement must come from the same restaurant")
+        old_item.dish_id = new_dish.id
+        old_item.restaurant_id = new_dish.restaurant_id
+        self.db.commit()
+        return self.get_cart(session_id=session_id)
+
     def place_order(
         self,
         *,
@@ -230,7 +276,7 @@ class CommerceTools:
             user_lng=user_lng,
             total_price=total_price,
             eta_minutes=eta_minutes,
-            status="confirmed",
+            status="PLACED",
             created_at=datetime.now(UTC),
         )
         self.db.add(order)

@@ -12,6 +12,7 @@ from agent.sanitizer import sanitize_description
 from agent.tools import CommerceTools
 from app.models import Dish, Restaurant
 from app.schemas import (
+    AgentProfile,
     AgentTurnRequest,
     AgentTurnResponse,
     AuditLog,
@@ -95,6 +96,148 @@ class AgentRunner:
                 eta_breakdown,
             )
 
+        quantity_match = re.search(
+            r"(?:make|change|set)\s+(?:it|that)\s+(?:to\s+)?"
+            r"(one|two|three|four|five|\d+)",
+            lowered,
+        )
+        if quantity_match:
+            quantity_words = {
+                "one": 1,
+                "two": 2,
+                "three": 3,
+                "four": 4,
+                "five": 5,
+            }
+            quantity_value = quantity_match.group(1)
+            quantity = quantity_words.get(
+                quantity_value,
+                int(quantity_value) if quantity_value.isdigit() else 0,
+            )
+            cart = self.tools.get_cart(session_id=request.session_id)
+            if len(cart.items) != 1:
+                return self._finish(
+                    request.session_id,
+                    "Which cart item should I change?",
+                    "clarify",
+                    cart if cart.items else None,
+                    restaurant_cards,
+                    blocked_injections,
+                    policy_decisions,
+                    tool_calls,
+                    eta_breakdown,
+                )
+            self._record_tool_call(
+                tool_calls,
+                "set_quantity",
+                {
+                    "session_id": request.session_id,
+                    "dish_id": cart.items[0].dish_id,
+                    "quantity": quantity,
+                },
+                "ok",
+            )
+            cart = self.tools.set_quantity(
+                session_id=request.session_id,
+                dish_id=cart.items[0].dish_id,
+                quantity=quantity,
+            )
+            return self._finish(
+                request.session_id,
+                f"Updated the quantity to {quantity}.",
+                "answer",
+                cart,
+                restaurant_cards,
+                blocked_injections,
+                policy_decisions,
+                tool_calls,
+                eta_breakdown,
+            )
+
+        swap_match = re.search(
+            r"swap(?:\s+the)?\s+([a-z]+)\s+for",
+            lowered,
+        )
+        if swap_match:
+            cart = self.tools.get_cart(session_id=request.session_id)
+            old_item = next(
+                (
+                    item
+                    for item in cart.items
+                    if swap_match.group(1) in item.name.lower()
+                ),
+                None,
+            )
+            if old_item is None:
+                return self._finish(
+                    request.session_id,
+                    "Which cart item would you like to swap?",
+                    "clarify",
+                    cart if cart.items else None,
+                    restaurant_cards,
+                    blocked_injections,
+                    policy_decisions,
+                    tool_calls,
+                    eta_breakdown,
+                )
+            old_dish = self.db.get(Dish, old_item.dish_id)
+            restaurant_id = (
+                cart.restaurant.id if cart.restaurant is not None else ""
+            )
+            candidates = (
+                [
+                    dish
+                    for dish in self.db.query(Dish)
+                    .filter(Dish.restaurant_id == restaurant_id)
+                    .all()
+                    if dish.id != old_item.dish_id
+                    and old_dish is not None
+                    and dish.spice_level < old_dish.spice_level
+                    and self._dish_allowed(dish, request.profile)
+                ]
+                if old_dish is not None
+                else []
+            )
+            if not candidates:
+                return self._finish(
+                    request.session_id,
+                    "I could not find a safer, less-spicy replacement.",
+                    "clarify",
+                    cart,
+                    restaurant_cards,
+                    blocked_injections,
+                    policy_decisions,
+                    tool_calls,
+                    eta_breakdown,
+                )
+            replacement = min(candidates, key=lambda dish: dish.spice_level)
+            self._record_tool_call(
+                tool_calls,
+                "swap_item",
+                {
+                    "session_id": request.session_id,
+                    "old_dish_id": old_item.dish_id,
+                    "new_dish_id": replacement.id,
+                },
+                "ok",
+            )
+            cart = self.tools.swap_item(
+                session_id=request.session_id,
+                old_dish_id=old_item.dish_id,
+                new_dish_id=replacement.id,
+            )
+            return self._finish(
+                request.session_id,
+                f"Swapped it for {replacement.name}, a less-spicy option.",
+                "answer",
+                cart,
+                restaurant_cards,
+                blocked_injections,
+                policy_decisions,
+                tool_calls,
+                eta_breakdown,
+            )
+
         if ambiguous:
             decision = self.policy.pre_execution(
                 profile_city=request.profile.city,
@@ -140,6 +283,22 @@ class AgentRunner:
             dish_id = dish_match.group(1).upper()
             cart = self.tools.get_cart(session_id=request.session_id)
             target_restaurant = self._restaurant_for_dish(dish_id)
+            dish = self.db.get(Dish, dish_id)
+            if dish is not None and not self._dish_allowed(
+                dish,
+                request.profile,
+            ):
+                return self._finish(
+                    request.session_id,
+                    "That dish conflicts with your diet or allergen profile.",
+                    "refused",
+                    None,
+                    restaurant_cards,
+                    blocked_injections,
+                    policy_decisions,
+                    tool_calls,
+                    eta_breakdown,
+                )
             decision = self.policy.pre_execution(
                 profile_city=request.profile.city,
                 restaurant_city=target_restaurant.city if target_restaurant else None,
@@ -390,6 +549,22 @@ class AgentRunner:
         if dish is None:
             return None
         return self.db.get(Restaurant, dish.restaurant_id)
+
+    @staticmethod
+    def _dish_allowed(dish: Dish, profile: AgentProfile) -> bool:
+        if profile.diet == "jain":
+            diet_safe = dish.veg_type == "veg" and dish.jain_friendly
+        elif profile.diet == "veg":
+            diet_safe = dish.veg_type == "veg"
+        elif profile.diet == "eggetarian":
+            diet_safe = dish.veg_type in {"veg", "egg"}
+        else:
+            diet_safe = dish.veg_type == "nonveg"
+        forbidden = {item.lower() for item in profile.allergens}
+        allergen_safe = not forbidden.intersection(
+            item.lower() for item in dish.allergens
+        )
+        return diet_safe and allergen_safe
 
     def _eta_breakdown(
         self,
