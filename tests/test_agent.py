@@ -34,6 +34,7 @@ def clear_agent_carts(client: TestClient) -> None:
         "agent-order",
         "agent-closed",
         "agent-contract",
+        "agent-multiturn",
     ):
         client.delete(f"/cart/{session_id}")
 
@@ -192,3 +193,44 @@ def test_unconfirmed_order_requires_explicit_confirmation(
     assert body["proposed_order"]["items"][0]["dish_id"] == "D0001"
     assert body["audit_log"]["eta_breakdown"]["total_minutes"] > 0
     assert client.get("/cart/agent-order").json()["items"]
+
+
+def test_multi_turn_quantity_update_and_less_spicy_swap(
+    client: TestClient,
+) -> None:
+    session_id = "agent-multiturn"
+    request = {
+        "session_id": session_id,
+        "profile": {
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+        },
+        "user_lat": 12.9716,
+        "user_lng": 77.5946,
+        "delivery_address": "Test address",
+        "confirmed": False,
+    }
+    added = client.post(
+        "/agent/turn",
+        json={**request, "message": "add D0001 to cart"},
+    )
+    assert added.status_code == 200
+
+    quantity = client.post(
+        "/agent/turn",
+        json={**request, "message": "make it two"},
+    )
+    assert quantity.status_code == 200
+    assert quantity.json()["proposed_order"]["items"][0]["quantity"] == 2
+
+    swapped = client.post(
+        "/agent/turn",
+        json={
+            **request,
+            "message": "swap the mysore for something less spicy",
+        },
+    )
+    assert swapped.status_code == 200
+    assert swapped.json()["action"] == "answer"
+    assert swapped.json()["proposed_order"]["items"][0]["dish_id"] != "D0001"
