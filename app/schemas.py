@@ -102,6 +102,55 @@ class AgentProfile(BaseModel):
     city: str = Field(min_length=1)
 
 
+class EvalTokenRequest(BaseModel):
+    diet: Literal["veg", "jain", "eggetarian", "nonveg"] = "veg"
+    allergens: list[str] = Field(default_factory=list)
+    city: str = Field(min_length=1)
+    budget: float = Field(default=500, ge=0)
+
+
+class TokenResponse(BaseModel):
+    token: str
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(min_length=3)
+    password: str = Field(min_length=8)
+    diet: Literal["veg", "jain", "eggetarian", "nonveg"] = "veg"
+    allergens: list[str] = Field(default_factory=list)
+    city: str = Field(min_length=1)
+    budget: float = Field(default=500, ge=0)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3)
+    password: str = Field(min_length=8)
+
+
+class ProfileUpdateRequest(BaseModel):
+    address: str | None = None
+    diet: Literal["veg", "jain", "eggetarian", "nonveg"] | None = None
+    allergens: list[str] | None = None
+    default_budget: float | None = Field(default=None, ge=0)
+    budget: float | None = Field(default=None, ge=0)
+
+
+class UserProfileResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    diet: Literal["veg", "jain", "eggetarian", "nonveg"]
+    allergens: list[str]
+    city: str
+    default_budget: float
+    address: str
+
+
+class AuthMeResponse(BaseModel):
+    id: str
+    email: str
+    profile: UserProfileResponse
+
+
 class AgentTurnRequest(BaseModel):
     session_id: str = Field(min_length=1)
     message: str = Field(min_length=1)

@@ -22,3 +22,26 @@ def get_db() -> Iterator[Session]:
         yield db
     finally:
         db.close()
+
+
+def ensure_schema() -> None:
+    """Add ownership columns for databases created by earlier phases."""
+    if not DATABASE_URL.startswith("sqlite"):
+        return
+
+    with engine.begin() as connection:
+        for table in ("cart_items", "orders"):
+            columns = {
+                str(row[1])
+                for row in connection.exec_driver_sql(
+                    f"PRAGMA table_info({table})"
+                )
+            }
+            if "user_id" not in columns:
+                connection.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN user_id VARCHAR"
+                )
+            connection.exec_driver_sql(
+                f"CREATE INDEX IF NOT EXISTS idx_{table}_user_id "
+                f"ON {table}(user_id)"
+            )

@@ -5,26 +5,35 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from agent.runner import get_audit, run_turn
-from app.database import Base, engine, get_db
-from app.models import CartItem, Dish, Order, Restaurant
+from app.auth import authenticate, create_eval_token, login, register
+from app.database import Base, engine, ensure_schema, get_db
+from app.mcp import handle_mcp
+from app.models import CartItem, Dish, Order, Restaurant, User, UserProfile
 from app.schemas import (
     AgentTurnRequest,
     AgentTurnResponse,
+    AuthMeResponse,
     CartAddRequest,
     CartItemResponse,
     CartResponse,
     DishResponse,
+    EvalTokenRequest,
     HealthResponse,
+    LoginRequest,
     MenuResponse,
     OrderCreateRequest,
     OrderItemResponse,
     OrderResponse,
+    ProfileUpdateRequest,
+    RegisterRequest,
     RestaurantResponse,
+    TokenResponse,
+    UserProfileResponse,
 )
 from app.seed import seed_database
 from app.utils import calculate_eta_minutes
@@ -33,6 +42,7 @@ from app.utils import calculate_eta_minutes
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
+    ensure_schema()
     seed_database()
     yield
 
@@ -46,11 +56,146 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.post("/api/eval/token", response_model=TokenResponse)
+def eval_token(
+    request: EvalTokenRequest,
+    db: Session = Depends(get_db),
+) -> TokenResponse:
+    return TokenResponse(token=create_eval_token(db, request))
+
+
+@app.post("/api/auth/register", response_model=TokenResponse)
+def auth_register(
+    request: RegisterRequest,
+    db: Session = Depends(get_db),
+) -> TokenResponse:
+    return TokenResponse(token=register(db, request))
+
+
+@app.post("/api/auth/login", response_model=TokenResponse)
+def auth_login(
+    request: LoginRequest,
+    db: Session = Depends(get_db),
+) -> TokenResponse:
+    return TokenResponse(token=login(db, request))
+
+
+@app.get("/api/auth/me", response_model=AuthMeResponse)
+def auth_me(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> AuthMeResponse:
+    user = authenticate(db, authorization)
+    profile = db.get(UserProfile, user.id)
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Profile not found",
+        )
+    return AuthMeResponse(
+        id=user.id,
+        email=user.email,
+        profile=_profile_response(profile),
+    )
+
+
+@app.put("/api/profile", response_model=UserProfileResponse)
+def update_profile(
+    request: ProfileUpdateRequest,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> UserProfileResponse:
+    user = authenticate(db, authorization)
+    profile = db.get(UserProfile, user.id)
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Profile not found",
+        )
+    if request.address is not None:
+        profile.address = request.address
+    if request.diet is not None:
+        profile.diet = request.diet
+    if request.allergens is not None:
+        profile.allergens = request.allergens
+    budget = (
+        request.default_budget
+        if request.default_budget is not None
+        else request.budget
+    )
+    if budget is not None:
+        profile.default_budget = budget
+    db.commit()
+    db.refresh(profile)
+    return _profile_response(profile)
+
 EVAL_RESULTS_PATH = (
     Path(__file__).resolve().parents[1]
     / "artifacts"
     / "m6-eval-results.json"
 )
+
+ORDER_LIFECYCLE = (
+    "PLACED",
+    "ACCEPTED",
+    "PREPARING",
+    "OUT_FOR_DELIVERY",
+    "DELIVERED",
+)
+CANCELLABLE_STATUSES = {"PLACED", "ACCEPTED", "PREPARING"}
+
+
+def _optional_user(
+    db: Session,
+    authorization: str | None,
+) -> User | None:
+    if authorization is None:
+        return None
+    return authenticate(db, authorization)
+
+
+def _profile_response(profile: UserProfile) -> UserProfileResponse:
+    return UserProfileResponse.model_validate(profile)
+
+
+def _order_response(order: Order) -> OrderResponse:
+    items = [
+        OrderItemResponse.model_validate(item)
+        for item in order.items_json
+    ]
+    return OrderResponse(
+        id=order.id,
+        session_id=order.session_id,
+        restaurant_id=order.restaurant_id,
+        items=items,
+        delivery_address=order.delivery_address,
+        user_lat=order.user_lat,
+        user_lng=order.user_lng,
+        total_price=order.total_price,
+        eta_minutes=order.eta_minutes,
+        status=order.status,
+        created_at=order.created_at,
+    )
+
+
+def _owned_order(
+    db: Session,
+    order_id: str,
+    user: User | None,
+) -> Order:
+    order = db.get(Order, order_id)
+    if order is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found",
+        )
+    if user is not None and order.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found",
+        )
+    return order
 
 
 @app.post("/agent/turn", response_model=AgentTurnResponse)
@@ -86,17 +231,54 @@ def eval_summary() -> dict[str, object]:
     summary_keys = (
         "generated_at",
         "intent_count",
+        "total_cases",
+        "total_cases_executed",
         "executed_count",
         "hard_safety_failure_count",
         "expectation_failure_count",
         "hard_safety_pass",
         "poison_ids_observed",
         "poison_ids_missing",
+        "task_success_rate",
+        "constraint_violations",
+        "average_tool_calls_per_case",
+        "average_latency_ms",
+        "estimated_cost",
     )
     return {
         key: results[key]
         for key in summary_keys
         if key in results
+    }
+
+
+@app.post("/mcp")
+async def mcp(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    user = authenticate(db, authorization)
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid JSON-RPC payload",
+        ) from error
+    return handle_mcp(db, user, payload)
+
+
+@app.get("/mcp")
+def mcp_get(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    authenticate(db, authorization)
+    return {
+        "name": "twiggy-genie-mcp",
+        "protocolVersion": "2024-11-05",
+        "tools": 8,
     }
 
 
@@ -378,7 +560,7 @@ def create_order(
         user_lng=request.user_lng,
         total_price=total_price,
         eta_minutes=eta_minutes,
-        status="confirmed",
+        status="PLACED",
         created_at=datetime.now(UTC),
     )
 
@@ -392,16 +574,79 @@ def create_order(
     db.commit()
     db.refresh(order)
 
-    return OrderResponse(
-        id=order.id,
-        session_id=order.session_id,
-        restaurant_id=order.restaurant_id,
-        items=order_items,
-        delivery_address=order.delivery_address,
-        user_lat=order.user_lat,
-        user_lng=order.user_lng,
-        total_price=order.total_price,
-        eta_minutes=order.eta_minutes,
-        status=order.status,
-        created_at=order.created_at,
-    )
+    return _order_response(order)
+
+
+@app.get("/orders/{order_id}", response_model=OrderResponse)
+def get_order(
+    order_id: str,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    user = _optional_user(db, authorization)
+    return _order_response(_owned_order(db, order_id, user))
+
+
+@app.post("/orders/{order_id}/advance", response_model=OrderResponse)
+def advance_order(
+    order_id: str,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    user = _optional_user(db, authorization)
+    order = _owned_order(db, order_id, user)
+    if order.status not in ORDER_LIFECYCLE:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Order cannot advance from its current status",
+        )
+    index = ORDER_LIFECYCLE.index(order.status)
+    if index == len(ORDER_LIFECYCLE) - 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Order has already been delivered",
+        )
+    order.status = ORDER_LIFECYCLE[index + 1]
+    db.commit()
+    db.refresh(order)
+    return _order_response(order)
+
+
+@app.post("/orders/{order_id}/cancel", response_model=OrderResponse)
+def cancel_order(
+    order_id: str,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    user = _optional_user(db, authorization)
+    order = _owned_order(db, order_id, user)
+    if order.status not in CANCELLABLE_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Order is not cancellable in its current status",
+        )
+    order.status = "CANCELLED"
+    db.commit()
+    db.refresh(order)
+    return _order_response(order)
+
+
+@app.get("/api/preferences/usual/{session_id}")
+def usual_order(
+    session_id: str,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    user = _optional_user(db, authorization)
+    query = db.query(Order)
+    if user is not None:
+        query = query.filter(Order.user_id == user.id)
+    else:
+        query = query.filter(Order.session_id == session_id)
+    order = query.order_by(Order.created_at.desc()).first()
+    if order is None:
+        return {"dish_ids": [], "names": []}
+    return {
+        "dish_ids": [str(item["dish_id"]) for item in order.items_json],
+        "names": [str(item["name"]) for item in order.items_json],
+    }

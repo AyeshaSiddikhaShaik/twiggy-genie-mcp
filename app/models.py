@@ -1,6 +1,15 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -55,6 +64,12 @@ class CartItem(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     session_id: Mapped[str] = mapped_column(String, index=True, nullable=False)
+    user_id: Mapped[str | None] = mapped_column(
+        String,
+        ForeignKey("users.id"),
+        index=True,
+        nullable=True,
+    )
     dish_id: Mapped[str] = mapped_column(
         String,
         ForeignKey("dishes.id"),
@@ -77,6 +92,12 @@ class Order(Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
     session_id: Mapped[str] = mapped_column(String, nullable=False)
+    user_id: Mapped[str | None] = mapped_column(
+        String,
+        ForeignKey("users.id"),
+        index=True,
+        nullable=True,
+    )
     restaurant_id: Mapped[str] = mapped_column(
         String,
         ForeignKey("restaurants.id"),
@@ -94,3 +115,77 @@ class Order(Base):
         nullable=False,
         default=lambda: datetime.now(UTC),
     )
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    email: Mapped[str] = mapped_column(String, unique=True, index=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+
+class UserProfile(Base):
+    __tablename__ = "user_profiles"
+
+    user_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("users.id"),
+        primary_key=True,
+    )
+    diet: Mapped[str] = mapped_column(String, nullable=False, default="veg")
+    allergens: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    city: Mapped[str] = mapped_column(String, nullable=False)
+    default_budget: Mapped[float] = mapped_column(Float, nullable=False, default=500)
+    address: Mapped[str] = mapped_column(String, nullable=False, default="")
+
+
+class AuthToken(Base):
+    __tablename__ = "auth_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("users.id"),
+        index=True,
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+
+class OrderPreview(Base):
+    __tablename__ = "order_previews"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("users.id"),
+        index=True,
+        nullable=False,
+    )
+    cart_snapshot: Mapped[list[dict[str, object]]] = mapped_column(
+        JSON,
+        nullable=False,
+    )
+    total_price: Mapped[float] = mapped_column(Float, nullable=False)
+    delivery_address: Mapped[str] = mapped_column(String, nullable=False)
+    user_lat: Mapped[float] = mapped_column(Float, nullable=False)
+    user_lng: Mapped[float] = mapped_column(Float, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+    used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
