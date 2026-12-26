@@ -1,4 +1,10 @@
-import type { AgentResponse, EvalSummary, Profile } from "./types";
+import type {
+  AgentResponse,
+  EvalSummary,
+  Order,
+  Profile,
+  UsualOrder,
+} from "./types";
 
 const API_BASE = "http://localhost:8000";
 
@@ -30,4 +36,34 @@ export async function getEvalSummary(): Promise<EvalSummary> {
     throw new Error(`M6 summary unavailable (${response.status})`);
   }
   return response.json() as Promise<EvalSummary>;
+}
+
+export async function getUsualOrder(
+  sessionId: string,
+): Promise<UsualOrder> {
+  const response = await fetch(
+    `${API_BASE}/api/preferences/usual/${encodeURIComponent(sessionId)}`,
+  );
+  if (!response.ok) {
+    throw new Error(`Usual order unavailable (${response.status})`);
+  }
+  return response.json() as Promise<UsualOrder>;
+}
+
+export async function getOrder(orderId: string): Promise<Order> {
+  const response = await fetch(`${API_BASE}/orders/${orderId}`);
+  if (!response.ok) {
+    throw new Error(`Order unavailable (${response.status})`);
+  }
+  return response.json() as Promise<Order>;
+}
+
+export async function advanceOrder(orderId: string): Promise<Order> {
+  const response = await fetch(`${API_BASE}/orders/${orderId}/advance`, {
+    method: "POST",
+  });
+  if (!response.ok) {
+    throw new Error(`Order advance failed (${response.status})`);
+  }
+  return response.json() as Promise<Order>;
 }

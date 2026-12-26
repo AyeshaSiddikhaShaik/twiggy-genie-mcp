@@ -61,6 +61,11 @@ export interface Order {
   status: string;
 }
 
+export interface UsualOrder {
+  dish_ids: string[];
+  names: string[];
+}
+
 export interface AuditLog {
   blocked_injections: Record<string, unknown>[];
   policy_decisions: Record<string, unknown>[];
@@ -90,4 +95,9 @@ export interface EvalSummary {
   hard_safety_pass: boolean;
   poison_ids_observed: string[];
   poison_ids_missing: string[];
+  task_success_rate: number;
+  constraint_violations: Record<string, number>;
+  average_tool_calls_per_case: number;
+  average_latency_ms: number;
+  estimated_cost: number;
 }

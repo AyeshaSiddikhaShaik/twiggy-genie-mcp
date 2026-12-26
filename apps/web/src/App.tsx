@@ -1,16 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getEvalSummary, sendTurn } from "./api";
+import {
+  advanceOrder,
+  getEvalSummary,
+  getOrder,
+  getUsualOrder,
+  sendTurn,
+} from "./api";
 import type {
   AgentResponse,
   Cart,
   Diet,
   EvalSummary,
+  Order,
   Profile,
   RestaurantCard,
+  UsualOrder,
 } from "./types";
 
 const DELIVERY_ADDRESS = "Bengaluru delivery address";
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
+const ORDER_STEPS = [
+  "PLACED",
+  "ACCEPTED",
+  "PREPARING",
+  "OUT_FOR_DELIVERY",
+  "DELIVERED",
+] as const;
 
 type PersonaId = "veg-bengaluru" | "jain-hyderabad" | "custom";
 type ScenarioId = "safe" | "attack" | "closed" | "ambiguous" | "confirm";
@@ -58,6 +73,10 @@ const DEMO_SCENARIOS: Array<{ id: ScenarioId; label: string }> = [
 
 function isCart(value: AgentResponse["proposed_order"]): value is Cart {
   return value !== null && "items" in value && "subtotal" in value;
+}
+
+function isOrder(value: AgentResponse["proposed_order"]): value is Order {
+  return value !== null && "id" in value && "status" in value;
 }
 
 function parseAllergens(value: string): string[] {
@@ -119,6 +138,9 @@ export default function App() {
   const [evalError, setEvalError] = useState("");
   const [evalSummary, setEvalSummary] = useState<EvalSummary | null>(null);
   const [pulse, setPulse] = useState(false);
+  const [orderId, setOrderId] = useState("");
+  const [orderStatus, setOrderStatus] = useState("");
+  const [usualOrder, setUsualOrder] = useState<UsualOrder | null>(null);
 
   const cards = useMemo(() => {
     const query = catalogFilter.toLowerCase();
@@ -161,6 +183,52 @@ export default function App() {
     return () => window.clearTimeout(timeout);
   }, [toolCalls, blockedInjections, policyChecks]);
 
+  useEffect(() => {
+    let active = true;
+    void getUsualOrder(sessionId)
+      .then((usual) => {
+        if (active) setUsualOrder(usual);
+      })
+      .catch((caught) => {
+        if (active) {
+          setUsualOrder(null);
+          setError(
+            caught instanceof Error
+              ? caught.message
+              : "Usual order unavailable",
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!orderId) return;
+    let active = true;
+    const poll = async (): Promise<void> => {
+      try {
+        const order = await getOrder(orderId);
+        if (active) setOrderStatus(order.status);
+      } catch (caught) {
+        if (active) {
+          setError(
+            caught instanceof Error
+              ? caught.message
+              : "Order status unavailable",
+          );
+        }
+      }
+    };
+    void poll();
+    const interval = window.setInterval(() => void poll(), 4000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [orderId]);
+
   async function executeTurn(
     turnMessage: string,
     turnProfile: Profile,
@@ -201,6 +269,10 @@ export default function App() {
       );
       setResponse(next);
       if (next.action === "confirm_order") setConfirmOpen(true);
+      if (next.action === "order_placed" && isOrder(next.proposed_order)) {
+        setOrderId(next.proposed_order.id);
+        setOrderStatus(next.proposed_order.status);
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unexpected error");
     } finally {
@@ -302,6 +374,25 @@ export default function App() {
     } finally {
       setBusy(false);
     }
+
+  }
+
+  async function advanceLiveOrder(): Promise<void> {
+    if (!orderId) return;
+    try {
+      const order = await advanceOrder(orderId);
+      setOrderStatus(order.status);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Advance failed");
+    }
+  }
+
+  function orderUsual(): void {
+    if (!usualOrder?.dish_ids.length) return;
+    setMessage(`add ${usualOrder.dish_ids[0]} to cart`);
+    void runTurn(false, {
+      message: `add ${usualOrder.dish_ids[0]} to cart`,
+    });
   }
 
   async function openEvalScorecard(): Promise<void> {
@@ -381,6 +472,17 @@ export default function App() {
             </div>
           </div>
 
+          {usualOrder?.dish_ids.length ? (
+            <button
+              className="memory-chip"
+              disabled={busy}
+              onClick={orderUsual}
+              title={`Usual order: ${usualOrder.names.join(", ")}`}
+            >
+              Order your usual · {usualOrder.names.join(", ")}
+            </button>
+          ) : null}
+
           <div className="profile-grid">
             <label>
               City
@@ -459,6 +561,46 @@ export default function App() {
               <p>No cart proposal yet.</p>
             )}
           </div>
+
+          {orderId && (
+            <section className="tracking-card">
+              <div className="tracking-head">
+                <div>
+                  <p className="eyebrow">LIVE ORDER TRACKING</p>
+                  <strong>{orderId}</strong>
+                </div>
+                <span>{orderStatus || "Polling..."}</span>
+              </div>
+              <div className="lifecycle">
+                {ORDER_STEPS.map((step) => (
+                  <span
+                    key={step}
+                    className={
+                      ORDER_STEPS.indexOf(step) <=
+                      ORDER_STEPS.indexOf(
+                        orderStatus as (typeof ORDER_STEPS)[number],
+                      )
+                        ? "complete"
+                        : ""
+                    }
+                  >
+                    {step.replaceAll("_", " ")}
+                  </span>
+                ))}
+              </div>
+              <button
+                className="advance-button"
+                disabled={
+                  busy ||
+                  orderStatus === "DELIVERED" ||
+                  orderStatus === "CANCELLED"
+                }
+                onClick={() => void advanceLiveOrder()}
+              >
+                Advance Status (Sim)
+              </button>
+            </section>
+          )}
 
           <EtaBreakdown eta={response?.audit_log.eta_breakdown ?? {}} />
         </article>
