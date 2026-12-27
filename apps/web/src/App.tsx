@@ -481,45 +481,18 @@ export default function App() {
       setGenieResponse(response);
       if (isCart(response.proposed_order)) setCart(response.proposed_order);
       if (response.action === "confirm_order") {
-        setPreview(null);
+        const coords = CITY_COORDS[profile.city] ?? CITY_COORDS.Bengaluru;
+        const orderPreview = await previewOrder({
+          delivery_address: profile.address,
+          user_lat: coords.lat,
+          user_lng: coords.lng,
+        });
+        setPreview(orderPreview);
+        setSecondConfirmed(false);
         setCheckoutOpen(true);
       }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Genie unavailable");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleGenieConfirm(): Promise<void> {
-    if (!user) return;
-    setBusy(true);
-    setError("");
-    setGenieActivity([]);
-    try {
-      const response = await sendTurnStream({
-        session_id: `customer-${user.id}`,
-        message: genieMessage,
-        profile: {
-          diet: profile.diet,
-          allergens: profile.allergens,
-          city: profile.city,
-          default_budget: profile.default_budget,
-        },
-        user_lat: CITY_COORDS[profile.city]?.lat ?? 12.9716,
-        user_lng: CITY_COORDS[profile.city]?.lng ?? 77.5946,
-        delivery_address: profile.address,
-        confirmed: true,
-      }, (event) => recordGenieEvent(event));
-      setGenieResponse(response);
-      setCheckoutOpen(false);
-      setPreview(null);
-      if (response.action === "order_placed") {
-        setCart(await getCart());
-        setOrders(await getOrders());
-      }
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Confirmation failed");
     } finally {
       setBusy(false);
     }
@@ -760,7 +733,7 @@ export default function App() {
           secondConfirmed={secondConfirmed}
           onSecondConfirmed={setSecondConfirmed}
           onClose={() => setCheckoutOpen(false)}
-          onPlace={() => void (preview ? handlePlace() : handleGenieConfirm())}
+          onPlace={() => void handlePlace()}
         />
       )}
     </main>
