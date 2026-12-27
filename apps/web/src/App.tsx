@@ -15,6 +15,7 @@ import {
   getOrders,
   getRestaurants,
   getUsualOrder,
+  getAssetUrl,
   placeOrder,
   previewOrder,
   removeCartItem,
@@ -406,6 +407,11 @@ export default function App() {
 
   async function handlePreview(): Promise<void> {
     if (!cart?.items.length) return;
+    if (!profile.address.trim()) {
+      setError("Add a delivery address in Profile before checkout.");
+      setPage("profile");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -877,6 +883,36 @@ function Home({
   );
 }
 
+function ImageWithFallback({
+  src,
+  alt,
+  fallbackLabel,
+  className,
+}: {
+  src: string | null;
+  alt: string;
+  fallbackLabel: string;
+  className: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) {
+    return (
+      <div className={`${className} image-fallback`} role="img" aria-label={alt}>
+        {fallbackLabel}
+      </div>
+    );
+  }
+  return (
+    <img
+      className={className}
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 function RestaurantCard({
   restaurant,
   onOpen,
@@ -886,7 +922,12 @@ function RestaurantCard({
 }) {
   return (
     <button className="restaurant-card" onClick={() => onOpen(restaurant)}>
-      <div className="restaurant-art" aria-hidden="true">{restaurant.name.charAt(0)}</div>
+      <ImageWithFallback
+        className="restaurant-art"
+        src={getAssetUrl(restaurant.image_url)}
+        alt={`${restaurant.name} restaurant`}
+        fallbackLabel={restaurant.name.charAt(0)}
+      />
       <div className="restaurant-meta">
         <span>{restaurant.cuisine} · Price band {restaurant.price_band}</span>
         <h3>{restaurant.name}</h3>
@@ -932,11 +973,46 @@ function Explore({
   onAdd: (dish: Dish) => void;
   onCloseMenu: () => void;
 }) {
+  const [menuSearch, setMenuSearch] = useState("");
+  const [activeCategory, setActiveCategory] = useState("All");
+  useEffect(() => {
+    setMenuSearch("");
+    setActiveCategory("All");
+  }, [selectedRestaurant?.id]);
+
   if (selectedRestaurant && menu) {
+    const categoryCounts = menu.dishes.reduce<Record<string, number>>(
+      (counts, dish) => {
+        const category = dish.category ?? "Starters";
+        counts[category] = (counts[category] ?? 0) + 1;
+        return counts;
+      },
+      {},
+    );
+    const categories = ["All", ...Object.keys(categoryCounts).sort()];
+    const visibleDishes = menu.dishes.filter((dish) => {
+      const categoryMatches =
+        activeCategory === "All"
+        || (dish.category ?? "Starters") === activeCategory;
+      const query = menuSearch.trim().toLowerCase();
+      return categoryMatches
+        && (
+          query === ""
+          || dish.name.toLowerCase().includes(query)
+          || dish.id.toLowerCase().includes(query)
+          || (dish.category ?? "").toLowerCase().includes(query)
+        );
+    });
     return (
       <section className="menu-page">
         <button className="text-button" onClick={onCloseMenu}>← Back to restaurants</button>
         <div className="menu-hero">
+          <ImageWithFallback
+            className="menu-hero-image"
+            src={getAssetUrl(menu.restaurant.image_url)}
+            alt={`${menu.restaurant.name} restaurant`}
+            fallbackLabel={menu.restaurant.name.charAt(0)}
+          />
           <div>
             <p className="eyebrow">{menu.restaurant.cuisine}</p>
             <h1>{menu.restaurant.name}</h1>
@@ -948,9 +1024,36 @@ function Explore({
             </div>
           </div>
         </div>
+        <div className="menu-toolbar">
+          <input
+            value={menuSearch}
+            onChange={(event) => setMenuSearch(event.target.value)}
+            placeholder="Search this menu"
+          />
+          <div className="category-nav" aria-label="Menu categories">
+            {categories.map((category) => (
+              <button
+                key={category}
+                className={activeCategory === category ? "active" : ""}
+                onClick={() => setActiveCategory(category)}
+              >
+                {category}
+                {category === "All"
+                  ? ` (${menu.dishes.length})`
+                  : ` (${categoryCounts[category] ?? 0})`}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="dish-grid">
-          {menu.dishes.map((dish) => (
+          {visibleDishes.map((dish) => (
             <article className="dish-card" key={dish.id}>
+              <ImageWithFallback
+                className="dish-image"
+                src={getAssetUrl(dish.image_url)}
+                alt={dish.name}
+                fallbackLabel={dish.name.charAt(0)}
+              />
               <div className="dish-top">
                 <span className={`diet-dot ${dish.veg_type}`}>{dish.veg_type === "veg" ? "V" : dish.veg_type === "egg" ? "E" : "N"}</span>
                 <span>{dish.id}</span>
@@ -968,6 +1071,9 @@ function Explore({
               </div>
             </article>
           ))}
+          {!visibleDishes.length && (
+            <p className="empty">No dishes match this menu search or category.</p>
+          )}
         </div>
       </section>
     );

@@ -21,6 +21,7 @@ export interface Restaurant {
   open_hours: string;
   is_open: boolean;
   price_band: number;
+  image_url: string | null;
 }
 
 export interface Dish {
@@ -34,6 +35,8 @@ export interface Dish {
   price: number;
   prep_minutes: number;
   rating: number;
+  image_url: string | null;
+  category: string | null;
 }
 
 export interface Menu {
@@ -113,6 +116,7 @@ export interface RestaurantCard {
   is_open: boolean;
   rating: number;
   dishes: Dish[];
+  image_url: string | null;
 }
 
 export interface AgentResponse {

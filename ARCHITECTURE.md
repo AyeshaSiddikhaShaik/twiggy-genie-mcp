@@ -40,6 +40,8 @@ remain for backward compatibility and are isolated to `user_id IS NULL`.
 - `apps/web/src/api.ts` — authenticated frontend API and SSE client.
 - `scripts/eval_intents.py` — reproducible evaluation.
 - `scripts/verify_mcp_client.py` — official MCP SDK client check.
+- `app/assets.py` — explicit restaurant/dish image mappings and menu categories.
+- `restaurant-assets/` — original 51 restaurant/dish photographs.
 
 ## Authentication flow
 
@@ -187,6 +189,17 @@ seconds and can also advance/cancel through authenticated routes.
   requires no extra infrastructure.
 - Voice is browser-dependent and is an optional enhancement.
 - Group ordering and weather recommendations are intentionally omitted.
+
+## Menu and image contract
+
+The 51 files in `restaurant-assets/` are served unchanged. Restaurant images
+are mapped by restaurant ID, and dish images by explicit normalized base names
+with no unrelated fuzzy fallback.
+
+The dataset contains 3,000 records. Name-only reuse is common (739 groups),
+but exact attribute duplicates are rare (2 groups, 2 extra rows). Menu/API
+responses remove only exact duplicates while preserving different variants
+and original IDs. Cart and order references continue to use the original IDs.
 
 ## Dataset contract
 

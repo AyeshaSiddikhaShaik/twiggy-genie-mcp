@@ -7,6 +7,12 @@ from fastapi.testclient import TestClient
 from app.database import SessionLocal
 from app.main import app
 from app.models import Dish, Restaurant
+from app.assets import (
+    ASSET_DIR,
+    dish_category,
+    dish_image_url,
+    restaurant_image_url,
+)
 
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
@@ -147,3 +153,82 @@ def test_order_requires_confirmation_and_computes_totals(
     cart_response = client.get("/cart/test-order")
     assert cart_response.status_code == 200
     assert cart_response.json()["items"] == []
+
+
+def test_restaurant_and_dish_images_are_mapped(client: TestClient) -> None:
+    chaat = client.get("/restaurants/R001")
+    biryani = client.get("/restaurants/R031")
+    mysore = client.get("/restaurants/R001/menu")
+
+    assert chaat.status_code == 200
+    assert chaat.json()["image_url"] == (
+        "/restaurant-assets/Chaat Hub Indian Street-Food Restaurant.png"
+    )
+    assert biryani.status_code == 200
+    assert biryani.json()["image_url"] == (
+        "/restaurant-assets/biryani express 31 Restuarant.webp"
+    )
+    assert mysore.status_code == 200
+    dish = next(
+        item for item in mysore.json()["dishes"]
+        if item["name"] == "Mysore Masala Dosa"
+    )
+    assert dish["image_url"] == (
+        "/restaurant-assets/Mysore Masala Dosa.webp"
+    )
+    assert dish["category"] == "South Indian"
+
+
+def test_asset_route_supports_webp_and_png(client: TestClient) -> None:
+    webp = client.get(
+        "/restaurant-assets/Mysore%20Masala%20Dosa.webp"
+    )
+    png = client.get(
+        "/restaurant-assets/"
+        "Chaat%20Hub%20Indian%20Street-Food%20Restaurant.png"
+    )
+    missing = client.get("/restaurant-assets/not-a-real-image.webp")
+
+    assert webp.status_code == 200
+    assert webp.headers["content-type"].startswith("image/")
+    assert png.status_code == 200
+    assert png.headers["content-type"].startswith("image/")
+    assert missing.status_code == 404
+
+
+def test_exact_duplicate_dishes_are_removed_from_menu_only(
+    client: TestClient,
+) -> None:
+    data_records = json.loads(
+        (DATA_DIR / "dishes.json").read_text(encoding="utf-8")
+    )
+    exact_duplicate_ids = {"D0763", "D0774", "D2284", "D2286"}
+    assert all(
+        record["id"] in exact_duplicate_ids
+        for record in data_records
+        if record["id"] in exact_duplicate_ids
+    )
+
+    r031 = client.get("/restaurants/R031/menu")
+    r092 = client.get("/restaurants/R092/menu")
+    assert r031.status_code == 200
+    assert r092.status_code == 200
+    assert sum(
+        1 for dish in r031.json()["dishes"]
+        if dish["id"] in {"D0763", "D0774"}
+    ) == 1
+    assert sum(
+        1 for dish in r092.json()["dishes"]
+        if dish["id"] in {"D2284", "D2286"}
+    ) == 1
+
+
+def test_asset_helpers_cover_variants_without_fuzzy_mapping() -> None:
+    assert restaurant_image_url("R001") is not None
+    assert restaurant_image_url("R999") is None
+    assert dish_image_url("Masala Dosa") is not None
+    assert dish_image_url("Masala Dosa (Large)") is not None
+    assert dish_image_url("Dal Makhani") is not None
+    assert dish_image_url("Completely Unrelated Dish") is None
+    assert dish_category("Mysore Masala Dosa") == "South Indian"
+    assert dish_category("Veg Manchurian (Combo)") == "Combos"

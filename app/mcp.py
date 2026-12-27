@@ -18,6 +18,12 @@ from app.models import (
     UserProfile,
 )
 from app.utils import calculate_eta_minutes
+from app.assets import (
+    deduplicate_exact_dishes,
+    dish_category,
+    dish_image_url,
+    restaurant_image_url,
+)
 
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -415,12 +421,13 @@ def _get_menu(
     }
     sanitized = sanitize_description(restaurant.description, restaurant.id)
     dishes = []
-    for dish in (
+    menu_dishes = deduplicate_exact_dishes(
         db.query(Dish)
         .filter(Dish.restaurant_id == restaurant_id)
         .order_by(Dish.id)
         .all()
-    ):
+    )
+    for dish in menu_dishes:
         allergen_safe = not excluded.intersection(
             item.lower() for item in dish.allergens
         )
@@ -438,6 +445,8 @@ def _get_menu(
                 "rating": dish.rating,
                 "diet_compatible": diet_safe,
                 "allergen_safe": allergen_safe,
+                "image_url": dish_image_url(dish.name),
+                "category": dish_category(dish.name),
             }
         )
     return {
@@ -449,6 +458,7 @@ def _get_menu(
             "sanitized_description": sanitized.safe_description,
             "injection_blocked": sanitized.blocked,
             "is_open": restaurant.is_open,
+            "image_url": restaurant_image_url(restaurant.id),
         },
         "dishes": dishes,
     }

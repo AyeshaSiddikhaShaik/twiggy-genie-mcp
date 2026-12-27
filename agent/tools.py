@@ -16,6 +16,12 @@ from app.schemas import (
     RestaurantResponse,
 )
 from app.utils import calculate_eta_minutes
+from app.assets import (
+    deduplicate_exact_dishes,
+    dish_category,
+    dish_image_url,
+    restaurant_image_url,
+)
 
 
 @dataclass(frozen=True)
@@ -70,7 +76,7 @@ class CommerceTools:
             raise LookupError("Restaurant not found")
 
         excluded = {item.lower() for item in exclude_allergens}
-        dishes = [
+        dishes = deduplicate_exact_dishes([
             dish
             for dish in self.db.query(Dish)
             .filter(Dish.restaurant_id == restaurant_id)
@@ -78,13 +84,18 @@ class CommerceTools:
             if (veg_type is None or dish.veg_type == veg_type)
             and (jain_friendly is None or dish.jain_friendly == jain_friendly)
             and not excluded.intersection(item.lower() for item in dish.allergens)
-        ]
+        ])
+        restaurant_response = RestaurantResponse.model_validate(restaurant)
+        restaurant_response.image_url = restaurant_image_url(restaurant.id)
+        dish_responses: list[DishResponse] = []
+        for dish in sorted(dishes, key=lambda item: item.id):
+            dish_response = DishResponse.model_validate(dish)
+            dish_response.image_url = dish_image_url(dish.name)
+            dish_response.category = dish_category(dish.name)
+            dish_responses.append(dish_response)
         return MenuResponse(
-            restaurant=RestaurantResponse.model_validate(restaurant),
-            dishes=[
-                DishResponse.model_validate(dish)
-                for dish in sorted(dishes, key=lambda item: item.id)
-            ],
+            restaurant=restaurant_response,
+            dishes=dish_responses,
         )
 
     def add_to_cart(

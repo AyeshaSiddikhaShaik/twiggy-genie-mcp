@@ -27,6 +27,7 @@ from app.utils import (
     EARTH_RADIUS_KM,
     PICKUP_BUFFER_MINUTES,
 )
+from app.assets import restaurant_image_url
 
 
 AuditValue = dict[str, Any]
@@ -674,6 +675,7 @@ class AgentRunner:
                         blocked_texts=list(sanitized.blocked_texts),
                         is_open=restaurant.is_open,
                         rating=restaurant.rating,
+                        image_url=restaurant_image_url(restaurant.id),
                         dishes=[
                             SanitizedDishResponse.model_validate(dish)
                             for dish in dishes

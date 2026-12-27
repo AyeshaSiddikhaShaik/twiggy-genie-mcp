@@ -22,6 +22,20 @@ SQLite-backed commerce API.
 The web UI uses real backend operations. It does not fabricate restaurant,
 dish, cart, order or evaluation data.
 
+## Restaurant and dish images
+
+FastAPI serves the original `restaurant-assets/` directory under
+`/restaurant-assets/`. The backend has explicit ID/name mappings for the
+20 restaurant photographs and 31 dish photographs; missing assets use a
+text fallback rather than an unrelated image. The frontend uses lazy loading,
+accessible alt text and responsive cropping.
+
+Restaurant menus are grouped into categories derived only from existing dish
+names and dataset fields. Menu search filters the selected restaurant only.
+The seeder preserves all 3,000 records and IDs. Only exact duplicate records
+are removed from menu/API display; same-name variants with different size,
+price, prep time, spice, ingredients or combo fields remain separate.
+
 ## Architecture
 
 ```text
