@@ -135,6 +135,9 @@ The official MCP SDK client was used for real initialize, tools/list and
 tools/call verification. The endpoint currently operates statelessly and does
 not advertise an MCP session ID.
 
+Production endpoint:
+`https://twiggy-genie-mcp-sbks.onrender.com/mcp`
+
 ## Confirmation lifecycle
 
 ```text

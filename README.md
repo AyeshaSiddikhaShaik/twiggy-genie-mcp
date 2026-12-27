@@ -178,6 +178,19 @@ discover tools and execute `search_restaurants`.
 python scripts/verify_mcp_client.py --url http://localhost:8000/mcp --token <token>
 ```
 
+Production URL:
+
+```powershell
+python scripts/verify_mcp_client.py `
+  --url https://twiggy-genie-mcp-sbks.onrender.com/mcp `
+  --token <token>
+```
+
+Create a token with `POST /api/eval/token`, then pass it only through the
+`Authorization: Bearer <token>` header. The endpoint currently uses the
+stateless JSON-RPC Streamable HTTP-compatible transport and does not advertise
+an MCP session ID.
+
 Observed output:
 
 ```text
@@ -231,13 +244,13 @@ Current exact evaluation artifact:
 - Expectation failures: 0
 - Constraint violations: all 0
 - Average tool calls/case: 11.166666666666666
-- Average latency: 16.6611 ms
+- Average latency: 15.811191670460781 ms
 - Estimated cost: $0.0
 
 The evaluation script is deterministic and local. It does not use an external
 LLM or fabricate cost.
 
-Current Python test result: `44 passed, 1 warning`.
+Current Python test result: `53 passed, 1 warning`.
 
 ## Current limitations
 

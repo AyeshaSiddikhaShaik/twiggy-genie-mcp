@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from concurrent.futures import ThreadPoolExecutor
 
 from app.database import SessionLocal
 from app.main import app
@@ -335,6 +336,61 @@ def test_confirmation_id_rejections_and_reuse(client: TestClient) -> None:
             "confirmed": False,
         },
     ).lower()
+
+
+def test_concurrent_place_order_calls_consume_confirmation_once(
+    client: TestClient,
+) -> None:
+    token = eval_token(client)
+    mcp_tool(
+        client,
+        token,
+        "add_to_cart",
+        {"dish_id": "D0001", "quantity": 1},
+    )
+    preview = mcp_tool(
+        client,
+        token,
+        "preview_order",
+        {"delivery_address": "Concurrent test"},
+    )
+
+    def place() -> dict[str, object]:
+        response = client.post(
+            "/mcp",
+            headers=auth_headers(token),
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "place_order",
+                    "arguments": {
+                        "confirmation_id": preview["confirmation_id"],
+                        "confirmed": False,
+                    },
+                },
+            },
+        )
+        assert response.status_code == 200
+        return response.json()["result"]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: place(), range(2)))
+
+    successes = [
+        result
+        for result in results
+        if result["isError"] is False
+    ]
+    failures = [
+        result
+        for result in results
+        if result["isError"] is True
+    ]
+    assert len(successes) == 1
+    assert len(failures) == 1
+    assert "already" in str(failures[0]["content"][0]["text"]).lower()
 
 
 def test_above_2000_requires_second_confirmation(client: TestClient) -> None:

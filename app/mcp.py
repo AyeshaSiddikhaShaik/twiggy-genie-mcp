@@ -584,6 +584,21 @@ def _place_order(
     restaurant = db.get(Restaurant, rows[0].restaurant_id)
     if restaurant is None or not restaurant.is_open:
         raise McpToolError("Restaurant is currently closed")
+    reserved = (
+        db.query(OrderPreview)
+        .filter(
+            OrderPreview.id == confirmation_id,
+            OrderPreview.user_id == user.id,
+            OrderPreview.used.is_(False),
+        )
+        .update(
+            {OrderPreview.used: True},
+            synchronize_session=False,
+        )
+    )
+    if reserved != 1:
+        raise McpToolError("confirmation_id has already been used")
+    preview.used = True
     items = [
         {
             "dish_id": item["dish_id"],
@@ -609,7 +624,6 @@ def _place_order(
         created_at=datetime.now(UTC),
     )
     db.add(order)
-    preview.used = True
     db.query(CartItem).filter(CartItem.user_id == user.id).delete(
         synchronize_session=False
     )
