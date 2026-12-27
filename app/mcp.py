@@ -90,7 +90,7 @@ MCP_TOOLS: list[dict[str, object]] = [
     },
     {
         "name": "get_menu",
-        "description": "Read a sanitized restaurant menu with diet and allergen flags.",
+        "description": "Read a restaurant menu. Results use the authenticated profile by default and include only diet-safe, allergen-safe dishes.",
         "inputSchema": {
             "type": "object",
             "required": ["restaurant_id"],
@@ -111,12 +111,15 @@ MCP_TOOLS: list[dict[str, object]] = [
     },
     {
         "name": "add_to_cart",
-        "description": "Add a safe dish to the authenticated user's cart.",
+        "description": "Add one profile-safe dish to the authenticated user's single-restaurant cart. Fails for diet/allergen conflicts, closed restaurants, or cross-restaurant carts.",
         "inputSchema": {
             "type": "object",
             "required": ["dish_id"],
             "properties": {
-                "dish_id": {"type": "string"},
+                "dish_id": {
+                    "type": "string",
+                    "description": "Existing dish ID from search_restaurants or get_menu.",
+                },
                 "quantity": {"type": "integer", "minimum": 1, "default": 1},
             },
         },
@@ -146,7 +149,7 @@ MCP_TOOLS: list[dict[str, object]] = [
     },
     {
         "name": "preview_order",
-        "description": "Create a persisted, expiring confirmation_id for the current cart.",
+        "description": "Create a five-minute persisted cart snapshot and confirmation_id. The cart is not mutated or placed by this tool.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -173,7 +176,7 @@ MCP_TOOLS: list[dict[str, object]] = [
     },
     {
         "name": "place_order",
-        "description": "Place an order with a valid preview confirmation_id.",
+        "description": "Place an order only with an unexpired, unused, user-owned confirmation_id whose cart snapshot still matches. Orders above ₹2,000 require confirmed=true.",
         "inputSchema": {
             "type": "object",
             "required": ["confirmation_id"],
@@ -195,7 +198,7 @@ MCP_TOOLS: list[dict[str, object]] = [
     },
     {
         "name": "track_order",
-        "description": "Track an authenticated user's order.",
+        "description": "Return the lifecycle and ETA for an order owned by the authenticated user.",
         "inputSchema": {
             "type": "object",
             "required": ["order_id"],
@@ -214,7 +217,7 @@ MCP_TOOLS: list[dict[str, object]] = [
     },
     {
         "name": "cancel_order",
-        "description": "Cancel an authenticated user's cancellable order.",
+        "description": "Cancel an authenticated user's order only while it is PLACED, ACCEPTED, or PREPARING.",
         "inputSchema": {
             "type": "object",
             "required": ["order_id"],
@@ -770,22 +773,27 @@ def execute_tool(
     arguments: dict[str, Any],
 ) -> dict[str, object]:
     profile = _profile(db, user)
-    if name == "search_restaurants":
-        return _search_restaurants(db, profile, arguments)
-    if name == "get_menu":
-        return _get_menu(db, profile, arguments)
-    if name == "add_to_cart":
-        return _add_to_cart(db, user, profile, arguments)
-    if name == "view_cart":
-        return _cart_details(db, user, profile)
-    if name == "preview_order":
-        return _preview_order(db, user, profile, arguments)
-    if name == "place_order":
-        return _place_order(db, user, profile, arguments)
-    if name == "track_order":
-        return _track_order(db, user, arguments)
-    if name == "cancel_order":
-        return _cancel_order(db, user, arguments)
+    try:
+        if name == "search_restaurants":
+            return _search_restaurants(db, profile, arguments)
+        if name == "get_menu":
+            return _get_menu(db, profile, arguments)
+        if name == "add_to_cart":
+            return _add_to_cart(db, user, profile, arguments)
+        if name == "view_cart":
+            return _cart_details(db, user, profile)
+        if name == "preview_order":
+            return _preview_order(db, user, profile, arguments)
+        if name == "place_order":
+            return _place_order(db, user, profile, arguments)
+        if name == "track_order":
+            return _track_order(db, user, arguments)
+        if name == "cancel_order":
+            return _cancel_order(db, user, arguments)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise McpToolError(
+            f"Invalid tool argument: {error}"
+        ) from error
     raise McpToolError(f"Unknown tool: {name}")
 
 

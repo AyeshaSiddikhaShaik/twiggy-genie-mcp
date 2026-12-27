@@ -174,6 +174,29 @@ def test_mcp_requires_bearer_token(client: TestClient) -> None:
     assert invalid.status_code == 401
 
 
+def test_mcp_invalid_arguments_return_is_error(
+    client: TestClient,
+) -> None:
+    token = eval_token(client)
+    result = mcp_call(
+        client,
+        token,
+        "add_to_cart",
+        {"dish_id": "D0001", "quantity": 0},
+    )
+    assert result["isError"] is True
+    assert "Quantity must be at least 1" in result["content"][0]["text"]
+
+    invalid_number = mcp_call(
+        client,
+        token,
+        "search_restaurants",
+        {"min_rating": "not-a-number"},
+    )
+    assert invalid_number["isError"] is True
+    assert "Invalid tool argument" in invalid_number["content"][0]["text"]
+
+
 def test_mcp_dish_discovery_filters_grounded_menu_data(
     client: TestClient,
 ) -> None:
