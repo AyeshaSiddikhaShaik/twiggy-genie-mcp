@@ -29,6 +29,7 @@ class RestaurantResponse(BaseModel):
     open_hours: str
     is_open: bool
     price_band: int
+    image_url: str | None = None
 
 
 class DishResponse(BaseModel):
@@ -44,6 +45,8 @@ class DishResponse(BaseModel):
     price: float
     prep_minutes: int
     rating: float
+    image_url: str | None = None
+    category: str | None = None
 
 
 class MenuResponse(BaseModel):
@@ -217,6 +220,7 @@ class SanitizedRestaurantCard(BaseModel):
     is_open: bool
     rating: float
     dishes: list[SanitizedDishResponse]
+    image_url: str | None = None
 
 
 class AuditLog(BaseModel):
@@ -250,7 +254,7 @@ class UserCartUpdateRequest(BaseModel):
 
 
 class OrderPreviewRequest(BaseModel):
-    delivery_address: str = Field(min_length=1)
+    delivery_address: str = Field(default="", max_length=500)
     user_lat: float = Field(ge=-90, le=90)
     user_lng: float = Field(ge=-180, le=180)
 

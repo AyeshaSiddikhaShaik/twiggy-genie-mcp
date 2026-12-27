@@ -696,6 +696,54 @@ def test_auth_endpoints_reject_invalid_email(
     assert forgot.status_code == 422
 
 
+def test_password_reset_dev_token_is_hidden_in_production(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("PASSWORD_RESET_DEV_MODE", "true")
+    email = f"prod-reset-{uuid4().hex}@example.com"
+    client.post(
+        "/api/auth/register",
+        json={
+            "email": email,
+            "password": "password123",
+            "name": "Production Reset",
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "budget": 500,
+        },
+    )
+    response = client.post(
+        "/api/auth/forgot-password",
+        json={"email": email},
+    )
+    assert response.status_code == 200
+    assert "dev_reset_token" not in response.json()
+
+
+def test_password_reset_rate_limit_is_generic(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("PASSWORD_RESET_DEV_MODE", "true")
+    email = f"limited-reset-{uuid4().hex}@example.com"
+    responses = [
+        client.post(
+            "/api/auth/forgot-password",
+            json={"email": email},
+        )
+        for _ in range(6)
+    ]
+    assert all(response.status_code == 200 for response in responses)
+    assert all(
+        "If an account exists" in response.json()["message"]
+        for response in responses
+    )
+
+
 def test_authenticated_agent_stream_emits_real_audit_events(
     client: TestClient,
 ) -> None:
@@ -722,3 +770,46 @@ def test_authenticated_agent_stream_emits_real_audit_events(
     assert '"type": "status"' in response.text
     assert '"type": "tool"' in response.text
     assert '"type": "done"' in response.text
+
+
+def test_customer_preview_requires_profile_or_request_address(
+    client: TestClient,
+) -> None:
+    token = eval_token(client)
+    headers = auth_headers(token)
+    added = client.post(
+        "/api/cart/items",
+        headers=headers,
+        json={"dish_id": "D0001", "quantity": 1},
+    )
+    assert added.status_code == 200
+
+    missing = client.post(
+        "/api/orders/preview",
+        headers=headers,
+        json={
+            "delivery_address": "",
+            "user_lat": 12.9716,
+            "user_lng": 77.5946,
+        },
+    )
+    assert missing.status_code == 409
+
+    updated = client.put(
+        "/api/profile",
+        headers=headers,
+        json={"address": "123 Test Road, Bengaluru"},
+    )
+    assert updated.status_code == 200
+
+    preview = client.post(
+        "/api/orders/preview",
+        headers=headers,
+        json={
+            "delivery_address": "",
+            "user_lat": 12.9716,
+            "user_lng": 77.5946,
+        },
+    )
+    assert preview.status_code == 200
+    assert preview.json()["confirmation_id"]

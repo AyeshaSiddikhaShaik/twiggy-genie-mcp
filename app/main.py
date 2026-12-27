@@ -1,8 +1,10 @@
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 import json
+import mimetypes
 import os
 import smtplib
+import time
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -10,6 +12,7 @@ from uuid import uuid4
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
 from agent.runner import get_audit, run_turn
@@ -55,6 +58,13 @@ from app.schemas import (
 )
 from app.seed import seed_database
 from app.utils import calculate_eta_minutes
+from app.assets import (
+    ASSET_DIR,
+    deduplicate_exact_dishes,
+    dish_category,
+    dish_image_url,
+    restaurant_image_url,
+)
 
 
 @asynccontextmanager
@@ -66,6 +76,8 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Twiggy Commerce API", lifespan=lifespan)
+mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("image/png", ".png")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -79,6 +91,12 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+)
+
+app.mount(
+    "/restaurant-assets",
+    StaticFiles(directory=ASSET_DIR),
+    name="restaurant-assets",
 )
 
 
@@ -109,8 +127,23 @@ def auth_login(
 @app.post("/api/auth/forgot-password")
 def auth_forgot_password(
     request: ForgotPasswordRequest,
+    http_request: Request,
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
+    client_ip = (
+        http_request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or http_request.client.host
+        if http_request.client is not None
+        else "unknown"
+    )
+    rate_key = f"{client_ip}:{request.email.strip().lower()}"
+    if not _check_password_reset_rate_limit(rate_key):
+        return {
+            "message": (
+                "If an account exists for that email, password recovery "
+                "instructions have been sent."
+            )
+        }
     raw_token = create_password_reset(db, request)
     response: dict[str, object] = {
         "message": (
@@ -129,7 +162,10 @@ def auth_forgot_password(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Password recovery email could not be sent",
             ) from error
-    elif os.getenv("PASSWORD_RESET_DEV_MODE", "false").lower() == "true":
+    elif (
+        os.getenv("PASSWORD_RESET_DEV_MODE", "false").lower() == "true"
+        and os.getenv("APP_ENV", "development").lower() != "production"
+    ):
         response["dev_reset_token"] = raw_token
     return response
 
@@ -214,6 +250,23 @@ ORDER_LIFECYCLE = (
     "DELIVERED",
 )
 CANCELLABLE_STATUSES = {"PLACED", "ACCEPTED", "PREPARING"}
+PASSWORD_RESET_ATTEMPTS: dict[str, list[float]] = {}
+
+
+def _check_password_reset_rate_limit(key: str) -> bool:
+    now = time.monotonic()
+    cutoff = now - 15 * 60
+    attempts = [
+        timestamp
+        for timestamp in PASSWORD_RESET_ATTEMPTS.get(key, [])
+        if timestamp > cutoff
+    ]
+    if len(attempts) >= 5:
+        PASSWORD_RESET_ATTEMPTS[key] = attempts
+        return False
+    attempts.append(now)
+    PASSWORD_RESET_ATTEMPTS[key] = attempts
+    return True
 
 
 def _optional_user(
@@ -227,6 +280,19 @@ def _optional_user(
 
 def _profile_response(profile: UserProfile) -> UserProfileResponse:
     return UserProfileResponse.model_validate(profile)
+
+
+def _restaurant_response(restaurant: Restaurant) -> RestaurantResponse:
+    response = RestaurantResponse.model_validate(restaurant)
+    response.image_url = restaurant_image_url(restaurant.id)
+    return response
+
+
+def _dish_response(dish: Dish) -> DishResponse:
+    response = DishResponse.model_validate(dish)
+    response.image_url = dish_image_url(dish.name)
+    response.category = dish_category(dish.name)
+    return response
 
 
 def _apply_authenticated_profile(
@@ -398,12 +464,21 @@ def api_preview_order(
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
     user = authenticate(db, authorization)
+    profile = db.get(UserProfile, user.id)
+    address = request.delivery_address.strip()
+    if not address:
+        address = profile.address.strip() if profile is not None else ""
+    if not address:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Add a delivery address in Profile before checkout",
+        )
     return _user_tool(
         db,
         user,
         "preview_order",
         {
-            "delivery_address": request.delivery_address,
+            "delivery_address": address,
             "user_lat": request.user_lat,
             "user_lng": request.user_lng,
         },
@@ -686,7 +761,7 @@ def list_restaurants(
         query = query.filter(Restaurant.price_band <= max_price_band)
 
     return [
-        RestaurantResponse.model_validate(restaurant)
+        _restaurant_response(restaurant)
         for restaurant in query.order_by(Restaurant.id).all()
     ]
 
@@ -702,7 +777,7 @@ def get_restaurant(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Restaurant not found",
         )
-    return RestaurantResponse.model_validate(restaurant)
+    return _restaurant_response(restaurant)
 
 
 @app.get("/restaurants/{restaurant_id}/menu", response_model=MenuResponse)
@@ -741,10 +816,11 @@ def get_menu(
         )
     ]
 
+    filtered = deduplicate_exact_dishes(filtered)
     return MenuResponse(
-        restaurant=RestaurantResponse.model_validate(restaurant),
+        restaurant=_restaurant_response(restaurant),
         dishes=[
-            DishResponse.model_validate(dish)
+            _dish_response(dish)
             for dish in sorted(filtered, key=lambda item: item.id)
         ],
     )
@@ -849,7 +925,7 @@ def get_cart(
         items=item_responses,
         subtotal=subtotal,
         restaurant=(
-            RestaurantResponse.model_validate(restaurant)
+            _restaurant_response(restaurant)
             if restaurant is not None
             else None
         ),
