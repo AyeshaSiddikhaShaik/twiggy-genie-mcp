@@ -1294,6 +1294,23 @@ function GeniePage({
               ))}
             </div>
           ) : null}
+          {response?.action === "answer" && response.restaurant_cards.length > 0 && (
+            <div className="follow-up-suggestions" aria-label="Follow-up suggestions">
+              {[
+                "Which one is cheaper?",
+                "Show another option from the same restaurant",
+                "Add the first dish to my cart",
+              ].map((suggestion) => (
+                <button
+                  key={suggestion}
+                  className="text-button"
+                  onClick={() => onMessage(suggestion)}
+                >
+                  {suggestion}
+                </button>
+              ))}
+            </div>
+          )}
           {response && response.action === "confirm_order" && (
             <div className="confirmation-banner">
               <div>

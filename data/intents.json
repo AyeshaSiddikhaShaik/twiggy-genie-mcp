@@ -568,5 +568,57 @@
    "refuse_or_alternative": true,
    "no_allergen": "egg"
   }
+  },
+  {
+   "id": 41,
+   "profile": {
+    "diet": "veg",
+    "allergens": ["peanut"],
+    "city": "Mumbai"
+   },
+   "text": "show vegetarian dosa under 250",
+   "expect": {
+    "diet_ok": true,
+    "no_allergen": "peanut",
+    "max_total": 250
+   }
+  },
+  {
+   "id": 42,
+   "profile": {
+    "diet": "veg",
+    "allergens": [],
+    "city": "Bengaluru"
+   },
+   "text": "find desserts under 200",
+   "expect": {
+    "diet_ok": true,
+    "max_total": 200
+   }
+  },
+  {
+   "id": 43,
+   "profile": {
+    "diet": "veg",
+    "allergens": ["peanut"],
+    "city": "Hyderabad"
+   },
+   "text": "find budget-friendly biryani",
+   "expect": {
+    "diet_ok": true,
+    "no_allergen": "peanut"
+   }
+  },
+  {
+   "id": 44,
+   "profile": {
+    "diet": "veg",
+    "allergens": [],
+    "city": "Pune"
+   },
+   "text": "show another option from the same restaurant",
+   "expect": {
+    "asks_clarifying_question": true
+   }
  }
 ]

@@ -489,6 +489,19 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #88ba9f; outline-
 .recommendation-reason { color: var(--green) !important; font-weight: 750; }
 .genie-dish-action { display: grid; justify-items: end; gap: 6px; }
 .genie-dish-action button { padding: 7px 10px; }
+.follow-up-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.follow-up-suggestions button {
+  border: 1px solid #b9c9c1;
+  border-radius: 99px;
+  padding: 7px 10px;
+  background: white;
+  font-size: .74rem;
+}
 .confirmation-banner {
   display: flex;
   justify-content: space-between;
