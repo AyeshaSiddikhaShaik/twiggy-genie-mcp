@@ -49,10 +49,25 @@ MCP_TOOLS: list[dict[str, object]] = [
             "type": "object",
             "properties": {
                 "cuisine": {"type": "string"},
+                "query": {
+                    "type": "string",
+                    "description": "Dish name or text to match against the restaurant menu.",
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Verified dish category derived from menu names.",
+                },
                 "diet": {"enum": ["veg", "jain", "eggetarian", "nonveg"]},
                 "veg": {"type": "boolean"},
                 "max_price": {"type": "number", "minimum": 0},
                 "price": {"type": "number", "minimum": 0},
+                "spice_level": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 5,
+                    "description": "Exact spice level where supported.",
+                },
+                "min_spice_level": {"type": "integer", "minimum": 0, "maximum": 5},
                 "price_band": {"type": "integer", "minimum": 1, "maximum": 4},
                 "min_rating": {"type": "number", "minimum": 0},
                 "rating": {"type": "number", "minimum": 0},
@@ -365,6 +380,10 @@ def _search_restaurants(
     elif arguments.get("veg") is False:
         diet = "nonveg"
     max_price = arguments.get("max_price", arguments.get("price"))
+    query_text = str(arguments.get("query") or "").strip().lower()
+    category = str(arguments.get("category") or "").strip().lower()
+    exact_spice = arguments.get("spice_level")
+    min_spice = arguments.get("min_spice_level")
     user_lat = float(arguments.get("user_lat") or 12.9716)
     user_lng = float(arguments.get("user_lng") or 77.5946)
     results: list[dict[str, object]] = []
@@ -377,6 +396,22 @@ def _search_restaurants(
             if _diet_allowed(dish, diet)
             and _allergen_safe(dish, profile.allergens)
             and (max_price is None or float(dish.price) <= float(max_price))
+            and (
+                not query_text
+                or query_text in dish.name.lower()
+            )
+            and (
+                not category
+                or dish_category(dish.name).lower() == category
+            )
+            and (
+                exact_spice is None
+                or dish.spice_level == int(exact_spice)
+            )
+            and (
+                min_spice is None
+                or dish.spice_level >= int(min_spice)
+            )
         ]
         if not dishes:
             continue
@@ -400,6 +435,18 @@ def _search_restaurants(
                 "prep_minutes": prep,
                 "eta_minutes": eta,
                 "matching_dishes": len(dishes),
+                "dishes": [
+                    {
+                        "id": dish.id,
+                        "name": dish.name,
+                        "category": dish_category(dish.name),
+                        "veg_type": dish.veg_type,
+                        "spice_level": dish.spice_level,
+                        "price": float(dish.price),
+                        "allergens": dish.allergens,
+                    }
+                    for dish in deduplicate_exact_dishes(dishes)
+                ],
             }
         )
     return {"restaurants": results, "count": len(results)}

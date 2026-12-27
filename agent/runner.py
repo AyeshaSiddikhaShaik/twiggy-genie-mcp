@@ -27,7 +27,7 @@ from app.utils import (
     EARTH_RADIUS_KM,
     PICKUP_BUFFER_MINUTES,
 )
-from app.assets import restaurant_image_url
+from app.assets import dish_category, restaurant_image_url
 
 
 AuditValue = dict[str, Any]
@@ -662,6 +662,8 @@ class AgentRunner:
             is_open=True,
         )
         requested_cuisine = self._requested_cuisine(effective_lowered)
+        requested_category = self._requested_category(effective_lowered)
+        requested_dish_terms = self._requested_dish_terms(effective_lowered)
         max_price = self._requested_max_price(effective_lowered)
         if max_price is None:
             max_price = request.profile.default_budget
@@ -727,6 +729,17 @@ class AgentRunner:
                     and (not spicy or dish.spice_level >= 4)
                     and (not mild or dish.spice_level <= 2)
                     and (
+                        requested_category is None
+                        or dish_category(dish.name) == requested_category
+                    )
+                    and (
+                        not requested_dish_terms
+                        or any(
+                            term in dish.name.lower()
+                            for term in requested_dish_terms
+                        )
+                    )
+                    and (
                         not highly_rated
                         or dish.rating >= 4.5
                         or restaurant.rating >= 4.5
@@ -734,6 +747,15 @@ class AgentRunner:
                 )
 
             if dishes:
+                if "cheaper" in effective_lowered or "budget" in effective_lowered:
+                    dishes.sort(key=lambda dish: (float(dish.price), -float(dish.rating)))
+                elif highly_rated:
+                    dishes.sort(
+                        key=lambda dish: (
+                            -float(dish.rating),
+                            float(dish.price),
+                        )
+                    )
                 restaurant_cards.append(
                     SanitizedRestaurantCard(
                         id=restaurant.id,
@@ -924,18 +946,108 @@ class AgentRunner:
     def _requested_cuisine(lowered: str) -> str | None:
         cuisines = (
             ("south indian", "South Indian"),
+            ("dosa", "South Indian"),
+            ("idli", "South Indian"),
+            ("vada", "South Indian"),
             ("north indian", "North Indian"),
             ("street food", "Street Food"),
+            ("chaat", "Street Food"),
+            ("pav bhaji", "Street Food"),
             ("biryani", "Biryani"),
             ("chinese", "Chinese"),
+            ("chilli paneer", "Chinese"),
+            ("noodles", "Chinese"),
             ("seafood", "Seafood"),
+            ("prawn", "Seafood"),
+            ("fish", "Seafood"),
             ("dessert", "Desserts"),
+            ("brownie", "Desserts"),
+            ("rasmalai", "Desserts"),
             ("healthy", "Healthy"),
         )
         for phrase, cuisine in cuisines:
             if phrase in lowered:
                 return cuisine
         return None
+
+    @staticmethod
+    def _requested_category(lowered: str) -> str | None:
+        categories = (
+            ("dessert", "Desserts"),
+            ("brownie", "Desserts"),
+            ("custard", "Desserts"),
+            ("rasmalai", "Desserts"),
+            ("beverage", "Beverages"),
+            ("juice", "Beverages"),
+            ("coffee", "Beverages"),
+            ("tea", "Beverages"),
+            ("lassi", "Beverages"),
+            ("biryani", "Rice & Biryani"),
+            ("rice", "Rice & Biryani"),
+            ("south indian", "South Indian"),
+            ("dosa", "South Indian"),
+            ("idli", "South Indian"),
+            ("chinese", "Chinese"),
+            ("noodles", "Chinese"),
+            ("street food", "Street Food & Chaat"),
+            ("chaat", "Street Food & Chaat"),
+        )
+        for phrase, category in categories:
+            if phrase in lowered:
+                return category
+        return None
+
+    @staticmethod
+    def _requested_dish_terms(lowered: str) -> tuple[str, ...]:
+        known_terms = (
+            "biryani",
+            "paneer",
+            "dosa",
+            "idli",
+            "vada",
+            "paratha",
+            "pav",
+            "puri",
+            "chicken",
+            "mutton",
+            "fish",
+            "prawn",
+            "crab",
+            "noodles",
+            "manchurian",
+            "brownie",
+            "custard",
+            "rasmalai",
+            "chikki",
+        )
+        excluded_words = {
+            "food",
+            "meal",
+            "meals",
+            "restaurant",
+            "restaurants",
+            "something",
+            "spicy",
+            "vegetarian",
+            "veg",
+            "cheap",
+            "cheaper",
+            "budget",
+            "friendly",
+            "best",
+            "find",
+            "show",
+            "recommend",
+            "under",
+            "without",
+            "peanuts",
+        }
+        terms = [
+            term
+            for term in known_terms
+            if term in lowered
+        ]
+        return tuple(dict.fromkeys(terms))
 
     @staticmethod
     def _requested_max_price(lowered: str) -> float | None:

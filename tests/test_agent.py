@@ -312,6 +312,49 @@ def test_add_second_dish_from_previous_results(
     assert added.json()["proposed_order"]["items"][0]["dish_id"] == dish_ids[1]
 
 
+def test_smart_discovery_supports_categories_and_dish_names(
+    client: TestClient,
+) -> None:
+    base_request = {
+        "session_id": "agent-discovery-phase1",
+        "profile": {
+            "diet": "veg",
+            "allergens": ["peanut"],
+            "city": "Bengaluru",
+            "default_budget": 250,
+        },
+        "user_lat": 12.9716,
+        "user_lng": 77.5946,
+        "delivery_address": "Test address",
+        "confirmed": False,
+    }
+
+    for city, message in (
+        ("Bengaluru", "find desserts"),
+        ("Mumbai", "show vegetarian dosa"),
+        ("Hyderabad", "find budget-friendly biryani"),
+    ):
+        response = client.post(
+            "/agent/turn",
+            json={
+                **base_request,
+                "profile": {**base_request["profile"], "city": city},
+                "message": message,
+            },
+        )
+        assert response.status_code == 200
+        assert response.json()["action"] == "answer"
+        cards = response.json()["restaurant_cards"]
+        assert cards
+        assert all(
+            "peanut" not in dish["allergens"]
+            and dish["veg_type"] == "veg"
+            and dish["price"] <= 250
+            for card in cards
+            for dish in card["dishes"]
+        )
+
+
 def test_natural_language_budget_spice_and_hinglish_quantity(
     client: TestClient,
 ) -> None:

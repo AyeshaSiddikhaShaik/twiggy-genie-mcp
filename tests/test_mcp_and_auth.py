@@ -17,12 +17,17 @@ def client() -> TestClient:
         yield test_client
 
 
-def eval_token(client: TestClient, budget: float = 500) -> str:
+def eval_token(
+    client: TestClient,
+    budget: float = 500,
+    diet: str = "veg",
+    allergens: list[str] | None = None,
+) -> str:
     response = client.post(
         "/api/eval/token",
         json={
-            "diet": "veg",
-            "allergens": [],
+            "diet": diet,
+            "allergens": allergens or [],
             "city": "Bengaluru",
             "budget": budget,
         },
@@ -167,6 +172,32 @@ def test_mcp_requires_bearer_token(client: TestClient) -> None:
     )
     assert missing.status_code == 401
     assert invalid.status_code == 401
+
+
+def test_mcp_dish_discovery_filters_grounded_menu_data(
+    client: TestClient,
+) -> None:
+    token = eval_token(client, diet="veg", allergens=["peanut"], budget=250)
+    search = mcp_tool(
+        client,
+        token,
+        "search_restaurants",
+        {
+            "query": "dosa",
+            "category": "South Indian",
+            "min_spice_level": 0,
+            "max_price": 250,
+            "city": "Mumbai",
+        },
+    )
+    assert search["count"] > 0
+    assert all(
+        dish["veg_type"] == "veg"
+        and float(dish["price"]) <= 250
+        and "peanut" not in {str(item).lower() for item in dish["allergens"]}
+        for restaurant in search["restaurants"]
+        for dish in restaurant["dishes"]
+    )
 
 
 def test_all_eight_mcp_tools_end_to_end(client: TestClient) -> None:
