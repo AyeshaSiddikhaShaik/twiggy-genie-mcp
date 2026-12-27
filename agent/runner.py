@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from agent.policy import PolicyDecision, PolicyEngine
 from agent.sanitizer import sanitize_description
 from agent.tools import CommerceTools
-from app.models import Dish, Restaurant
+from app.models import AgentConversation, Dish, Restaurant
 from app.schemas import (
     AgentProfile,
     AgentTurnRequest,
@@ -64,6 +64,7 @@ AUDIT_STORE = AuditStore()
 class AgentRunner:
     def __init__(self, db: Session, user_id: str | None = None) -> None:
         self.db = db
+        self.user_id = user_id
         self.tools = CommerceTools(db, user_id=user_id)
         self.policy = PolicyEngine()
 
@@ -76,8 +77,21 @@ class AgentRunner:
 
         message = request.message.strip()
         lowered = message.lower()
+        context = self._get_conversation_context(request.session_id)
         impossible = self._is_impossible(lowered)
         ambiguous = self._is_ambiguous(lowered)
+        effective_lowered = lowered
+        explicit_budget = self._requested_max_price(lowered)
+        if explicit_budget is not None and context.last_dish_ids:
+            refinements = [
+                context.last_cuisine,
+                "spicy" if context.last_spicy else None,
+                "mild" if context.last_mild else None,
+            ]
+            effective_lowered = " ".join(
+                [lowered]
+                + [item for item in refinements if item]
+            ).lower()
 
         if impossible:
             decision = self.policy.pre_execution(
@@ -90,6 +104,46 @@ class AgentRunner:
                 "Those constraints conflict, so I cannot safely place an order.",
                 "refused",
                 None,
+                restaurant_cards,
+                blocked_injections,
+                policy_decisions,
+                tool_calls,
+                eta_breakdown,
+            )
+
+        ordinal_match = re.search(
+            r"\b(first|1st|second|2nd|third|3rd|fourth|4th)\b.*\b(dish|item|option)\b",
+            lowered,
+        )
+        if ordinal_match and ("add" in lowered or "cart" in lowered):
+            ordinal_words = {
+                "first": 0,
+                "1st": 0,
+                "second": 1,
+                "2nd": 1,
+                "third": 2,
+                "3rd": 2,
+                "fourth": 3,
+                "4th": 3,
+            }
+            ordinal = ordinal_words[ordinal_match.group(1)]
+            dish_ids = context.last_dish_ids or []
+            if ordinal >= len(dish_ids):
+                return self._finish(
+                    request.session_id,
+                    "I do not have that dish in the previous results. Please choose a dish by its name or ID.",
+                    "clarify",
+                    None,
+                    restaurant_cards,
+                    blocked_injections,
+                    policy_decisions,
+                    tool_calls,
+                    eta_breakdown,
+                )
+            dish_id = dish_ids[ordinal]
+            return self._add_dish_by_id(
+                request,
+                dish_id,
                 restaurant_cards,
                 blocked_injections,
                 policy_decisions,
@@ -127,7 +181,19 @@ class AgentRunner:
                 int(quantity_value) if quantity_value.isdigit() else 0,
             )
             cart = self.tools.get_cart(session_id=request.session_id)
-            if len(cart.items) != 1:
+            target_item = None
+            if len(cart.items) == 1:
+                target_item = cart.items[0]
+            elif context.last_cart_dish_id:
+                target_item = next(
+                    (
+                        item
+                        for item in cart.items
+                        if item.dish_id == context.last_cart_dish_id
+                    ),
+                    None,
+                )
+            if target_item is None:
                 return self._finish(
                     request.session_id,
                     "Which cart item should I change?",
@@ -144,16 +210,18 @@ class AgentRunner:
                 "set_quantity",
                 {
                     "session_id": request.session_id,
-                    "dish_id": cart.items[0].dish_id,
+                    "dish_id": target_item.dish_id,
                     "quantity": quantity,
                 },
                 "ok",
             )
             cart = self.tools.set_quantity(
                 session_id=request.session_id,
-                dish_id=cart.items[0].dish_id,
+                dish_id=target_item.dish_id,
                 quantity=quantity,
             )
+            context.last_cart_dish_id = target_item.dish_id
+            self._save_conversation_context(context)
             return self._finish(
                 request.session_id,
                 f"Updated the quantity to {quantity}.",
@@ -477,6 +545,9 @@ class AgentRunner:
                 dish_id=dish_id,
                 quantity=1,
             )
+            context = self._get_conversation_context(request.session_id)
+            context.last_cart_dish_id = dish_id
+            self._save_conversation_context(context)
             policy_decisions.append(
                 self.policy.post_execution(mutation_succeeded=True).as_dict()
             )
@@ -590,15 +661,15 @@ class AgentRunner:
             city=request.profile.city,
             is_open=True,
         )
-        requested_cuisine = self._requested_cuisine(lowered)
-        max_price = self._requested_max_price(lowered)
+        requested_cuisine = self._requested_cuisine(effective_lowered)
+        max_price = self._requested_max_price(effective_lowered)
         if max_price is None:
             max_price = request.profile.default_budget
         else:
             max_price = min(max_price, request.profile.default_budget)
-        spicy = "spicy" in lowered
-        mild = "mild" in lowered or "light" in lowered
-        highly_rated = "highly rated" in lowered or "best rated" in lowered
+        spicy = "spicy" in effective_lowered
+        mild = "mild" in effective_lowered or "light" in effective_lowered
+        highly_rated = "highly rated" in effective_lowered or "best rated" in effective_lowered
         for restaurant in restaurants:
             if (
                 requested_cuisine is not None
@@ -683,6 +754,25 @@ class AgentRunner:
                     )
                 )
 
+        context.last_dish_ids = [
+            dish.id
+            for card in restaurant_cards
+            for dish in card.dishes
+        ]
+        context.last_restaurant_ids = [
+            card.id
+            for card in restaurant_cards
+        ]
+        context.last_cuisine = (
+            requested_cuisine
+            if requested_cuisine is not None
+            else context.last_cuisine
+        )
+        context.last_max_price = max_price
+        context.last_spicy = spicy
+        context.last_mild = mild
+        self._save_conversation_context(context)
+
         policy_decisions.append(
             self.policy.pre_execution(
                 profile_city=request.profile.city,
@@ -705,6 +795,118 @@ class AgentRunner:
             f"Found {len(restaurant_cards)} restaurants matching your profile.",
             "answer",
             None,
+            restaurant_cards,
+            blocked_injections,
+            policy_decisions,
+            tool_calls,
+            eta_breakdown,
+        )
+
+    def _get_conversation_context(
+        self,
+        session_id: str,
+    ) -> AgentConversation:
+        query = self.db.query(AgentConversation).filter(
+            AgentConversation.session_id == session_id
+        )
+        if self.user_id is None:
+            query = query.filter(AgentConversation.user_id.is_(None))
+        else:
+            query = query.filter(AgentConversation.user_id == self.user_id)
+        context = query.first()
+        if context is None:
+            context = AgentConversation(
+                session_id=session_id,
+                user_id=self.user_id,
+                last_dish_ids=[],
+                last_restaurant_ids=[],
+                last_cuisine=None,
+                last_max_price=None,
+                last_spicy=False,
+                last_mild=False,
+                last_cart_dish_id=None,
+            )
+            self.db.add(context)
+            self.db.flush()
+        return context
+
+    def _save_conversation_context(
+        self,
+        context: AgentConversation,
+    ) -> None:
+        self.db.commit()
+
+    def _add_dish_by_id(
+        self,
+        request: AgentTurnRequest,
+        dish_id: str,
+        restaurant_cards: list[SanitizedRestaurantCard],
+        blocked_injections: list[dict[str, object]],
+        policy_decisions: list[dict[str, object]],
+        tool_calls: list[dict[str, object]],
+        eta_breakdown: dict[str, object],
+    ) -> AgentTurnResponse:
+        cart = self.tools.get_cart(session_id=request.session_id)
+        target_restaurant = self._restaurant_for_dish(dish_id)
+        dish = self.db.get(Dish, dish_id)
+        if dish is not None and not self._dish_allowed(dish, request.profile):
+            return self._finish(
+                request.session_id,
+                "That dish conflicts with your diet or allergen profile.",
+                "refused",
+                None,
+                restaurant_cards,
+                blocked_injections,
+                policy_decisions,
+                tool_calls,
+                eta_breakdown,
+            )
+        decision = self.policy.pre_execution(
+            profile_city=request.profile.city,
+            restaurant_city=target_restaurant.city if target_restaurant else None,
+            is_open=target_restaurant.is_open if target_restaurant else None,
+            cart_restaurant_id=(
+                cart.restaurant.id if cart.restaurant is not None else None
+            ),
+            target_restaurant_id=(
+                target_restaurant.id if target_restaurant else None
+            ),
+        )
+        policy_decisions.append(decision.as_dict())
+        if decision.decision != "allow":
+            return self._finish(
+                request.session_id,
+                decision.reason,
+                "refused",
+                None,
+                restaurant_cards,
+                blocked_injections,
+                policy_decisions,
+                tool_calls,
+                eta_breakdown,
+            )
+        self._record_tool_call(
+            tool_calls,
+            "add_to_cart",
+            {"session_id": request.session_id, "dish_id": dish_id, "quantity": 1},
+            "ok",
+        )
+        cart = self.tools.add_to_cart(
+            session_id=request.session_id,
+            dish_id=dish_id,
+            quantity=1,
+        )
+        context = self._get_conversation_context(request.session_id)
+        context.last_cart_dish_id = dish_id
+        self._save_conversation_context(context)
+        policy_decisions.append(
+            self.policy.post_execution(mutation_succeeded=True).as_dict()
+        )
+        return self._finish(
+            request.session_id,
+            f"Added {dish_id} to your cart.",
+            "answer",
+            cart,
             restaurant_cards,
             blocked_injections,
             policy_decisions,

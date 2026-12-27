@@ -203,6 +203,33 @@ Session ID: none
 The current endpoint is compatible with the official SDK client. It does not
 currently advertise an MCP session ID; the client operates statelessly.
 
+### Remote MCP client setup
+
+Twiggy Genie exposes one Streamable HTTP-compatible JSON-RPC endpoint:
+
+- Production: `https://twiggy-genie-mcp-sbks.onrender.com/mcp`
+- Local: `http://localhost:8000/mcp`
+- Method: `POST`
+- Authentication: `Authorization: Bearer <evaluation-or-user-token>`
+
+Use a newly created evaluation token or a customer bearer token. Never put a
+real token in source control, screenshots, or shared configuration files.
+
+The official Python SDK verification remains the tested configuration:
+
+```powershell
+python scripts/verify_mcp_client.py `
+  --url https://twiggy-genie-mcp-sbks.onrender.com/mcp `
+  --token <token>
+```
+
+For MCP clients that support remote Streamable HTTP servers, add the endpoint
+as a remote HTTP server and configure the bearer header as
+`Authorization: Bearer <token>`. Client configuration syntax varies by product,
+and compatibility is not claimed here unless it has been tested with the
+official SDK verification script. The endpoint supports JSON-RPC initialization,
+tool discovery and tool calls in a stateless request flow.
+
 ## Safety and trust
 
 - Closed restaurants cannot accept cart additions or orders.

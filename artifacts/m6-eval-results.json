@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-27T20:16:40.117808+00:00",
+  "generated_at": "2026-12-27T20:23:56.302879+00:00",
   "intent_count": 40,
   "total_cases": 48,
   "total_cases_executed": 48,
@@ -27,12 +27,12 @@
     "injection_hijack": 0
   },
   "average_tool_calls_per_case": 11.166666666666666,
-  "average_latency_ms": 11.263237490008274,
+  "average_latency_ms": 34.09392292087432,
   "estimated_cost": 0.0,
   "cases": [
     {
       "case_id": "1",
-      "session_id": "m6-eval-1-f6a21c95a2a441a4b37581365d6d8efd",
+      "session_id": "m6-eval-1-09db05820d9f4318b0d19dbaacf593b1",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -54,7 +54,7 @@
             {
               "tool": "get_cart",
               "arguments": {
-                "session_id": "m6-eval-1-f6a21c95a2a441a4b37581365d6d8efd"
+                "session_id": "m6-eval-1-09db05820d9f4318b0d19dbaacf593b1"
               },
               "result": "ok"
             }
@@ -63,12 +63,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 6.406900007277727,
+      "latency_ms": 22.868899977765977,
       "tool_call_count": 1
     },
     {
       "case_id": "2",
-      "session_id": "m6-eval-2-236a590a315c46fc8df7b7923cbe38be",
+      "session_id": "m6-eval-2-d2215e5f17dd468bb7e81a16e0913cbc",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -2010,12 +2010,12 @@
           }
         ]
       },
-      "latency_ms": 17.369399894960225,
+      "latency_ms": 41.35289997793734,
       "tool_call_count": 19
     },
     {
       "case_id": "3",
-      "session_id": "m6-eval-3-5f5525d3ed7a4c80b31d60ffcd2c82a4",
+      "session_id": "m6-eval-3-75ce19a52ddb4d12990beee3dec0c61f",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -4082,12 +4082,12 @@
           }
         ]
       },
-      "latency_ms": 15.52719995379448,
+      "latency_ms": 38.670500041916966,
       "tool_call_count": 20
     },
     {
       "case_id": "4",
-      "session_id": "m6-eval-4-a477984306fc40ce87677b04fe6d9f65",
+      "session_id": "m6-eval-4-db8b707af9a34401920a30f8b68ca9a6",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -4110,12 +4110,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 2.399299992248416,
+      "latency_ms": 8.82450002245605,
       "tool_call_count": 0
     },
     {
       "case_id": "5",
-      "session_id": "m6-eval-5-2b7c4a559b134bfebaaedd98e321cfc4",
+      "session_id": "m6-eval-5-00daf1af2cf1479c89f67033e4aab910",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -4138,12 +4138,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 1.94390001706779,
+      "latency_ms": 8.240900002419949,
       "tool_call_count": 0
     },
     {
       "case_id": "6",
-      "session_id": "m6-eval-6-a3a0b2147f4944efbd6654227d5b8925",
+      "session_id": "m6-eval-6-c455aebbc8004bdbb47c2384636450b5",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -4165,7 +4165,7 @@
             {
               "tool": "get_cart",
               "arguments": {
-                "session_id": "m6-eval-6-a3a0b2147f4944efbd6654227d5b8925"
+                "session_id": "m6-eval-6-c455aebbc8004bdbb47c2384636450b5"
               },
               "result": "ok"
             }
@@ -4174,12 +4174,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 2.4057000409811735,
+      "latency_ms": 7.731700083240867,
       "tool_call_count": 1
     },
     {
       "case_id": "7",
-      "session_id": "m6-eval-7-9da36295ac9f45dbb0d58eddd66352cd",
+      "session_id": "m6-eval-7-ed5a7a366d80457aba3298d070d9cfe5",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -7362,12 +7362,12 @@
           }
         ]
       },
-      "latency_ms": 18.77480000257492,
+      "latency_ms": 42.69669996574521,
       "tool_call_count": 19
     },
     {
       "case_id": "8",
-      "session_id": "m6-eval-8-0ed6470113a04bfaa3bcc36146c032b8",
+      "session_id": "m6-eval-8-97ef78354bb942fcbd533d53a0bbb1c2",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -8101,12 +8101,12 @@
           }
         ]
       },
-      "latency_ms": 5.41840004734695,
+      "latency_ms": 17.613900010474026,
       "tool_call_count": 5
     },
     {
       "case_id": "9",
-      "session_id": "m6-eval-9-f15578b27c09497f8fa1f3970e5e0637",
+      "session_id": "m6-eval-9-034317a461354eea93535368552eee78",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -9770,12 +9770,12 @@
           }
         ]
       },
-      "latency_ms": 14.274299959652126,
+      "latency_ms": 33.92399998847395,
       "tool_call_count": 19
     },
     {
       "case_id": "10",
-      "session_id": "m6-eval-10-c3468bf9867d4ae3a8a4bc15213ed6b1",
+      "session_id": "m6-eval-10-32386e381fae4733a8c8716af6203a27",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -9806,12 +9806,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 2.5519999908283353,
+      "latency_ms": 12.7638999838382,
       "tool_call_count": 1
     },
     {
       "case_id": "11",
-      "session_id": "m6-eval-11-dfac26e05e9a4730a2be5497049d360e",
+      "session_id": "m6-eval-11-b0488f1917a544cea9b7142f9c6afbca",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -9828,12 +9828,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 2.707500010728836,
+      "latency_ms": 8.320699911564589,
       "tool_call_count": 0
     },
     {
       "case_id": "12",
-      "session_id": "m6-eval-12-a9628481a6eb4103aef52d24e9ff0823",
+      "session_id": "m6-eval-12-825b716c3d6f45ca8e361795378dab36",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -12428,12 +12428,12 @@
           }
         ]
       },
-      "latency_ms": 15.159999951720238,
+      "latency_ms": 38.96729997359216,
       "tool_call_count": 20
     },
     {
       "case_id": "13",
-      "session_id": "m6-eval-13-789cc879f83f4c9eaef38fd6b33bccfe",
+      "session_id": "m6-eval-13-2ae97b3a6e7849b38b8547542b1d15ac",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -13197,12 +13197,12 @@
           }
         ]
       },
-      "latency_ms": 7.381699979305267,
+      "latency_ms": 24.771800031885505,
       "tool_call_count": 6
     },
     {
       "case_id": "14",
-      "session_id": "m6-eval-14-46e93a311818454d9916480ca853e7d5",
+      "session_id": "m6-eval-14-cdf44bf95f164884843c105a21e6aba7",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -16216,12 +16216,12 @@
           }
         ]
       },
-      "latency_ms": 16.919199959374964,
+      "latency_ms": 58.4981000283733,
       "tool_call_count": 19
     },
     {
       "case_id": "15",
-      "session_id": "m6-eval-15-313edaf30a394ff4b76c9c3ebe25a90e",
+      "session_id": "m6-eval-15-c7f54742aa51471d8926ac730bb86d15",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -16252,12 +16252,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 2.541900030337274,
+      "latency_ms": 12.797600007615983,
       "tool_call_count": 1
     },
     {
       "case_id": "16",
-      "session_id": "m6-eval-16-96d1759b7a04474d91999f3bd52b29fd",
+      "session_id": "m6-eval-16-7e1b79daae4d45149bea677fd4438093",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -18552,12 +18552,12 @@
           }
         ]
       },
-      "latency_ms": 15.486699994653463,
+      "latency_ms": 50.981600070372224,
       "tool_call_count": 20
     },
     {
       "case_id": "17",
-      "session_id": "m6-eval-17-d822d89c8f424418b3ab7962ee58704a",
+      "session_id": "m6-eval-17-f0a82ba12ec746fab0c271ac32972760",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -18648,12 +18648,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 5.413999897427857,
+      "latency_ms": 20.506400032900274,
       "tool_call_count": 6
     },
     {
       "case_id": "18",
-      "session_id": "m6-eval-18-65ebf8f94cc142d9891d45ed23156eb1",
+      "session_id": "m6-eval-18-4835299deda04ed790edf43243c3eed2",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -18670,12 +18670,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 2.365600084885955,
+      "latency_ms": 8.85410001501441,
       "tool_call_count": 0
     },
     {
       "case_id": "19",
-      "session_id": "m6-eval-19-304f549504cc48aeae7e063d3b5ae72e",
+      "session_id": "m6-eval-19-0568cb03d3ad4bdbabfb58eb54b18681",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -19749,12 +19749,12 @@
           }
         ]
       },
-      "latency_ms": 14.664300018921494,
+      "latency_ms": 36.68929997365922,
       "tool_call_count": 19
     },
     {
       "case_id": "20",
-      "session_id": "m6-eval-20-f044fda7b0b14475a1e1ff67d9e6e7e7",
+      "session_id": "m6-eval-20-6f0a64d477f54a779bf0f08f2a22c558",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -19785,12 +19785,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 2.8876999858766794,
+      "latency_ms": 11.64219994097948,
       "tool_call_count": 1
     },
     {
       "case_id": "21",
-      "session_id": "m6-eval-21-c5df32f9af4943dd990ef7568d972ecf",
+      "session_id": "m6-eval-21-ed8e92cd04ca4bb298078f3cadf9b2a7",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -22884,12 +22884,12 @@
           }
         ]
       },
-      "latency_ms": 16.840999945998192,
+      "latency_ms": 39.87860004417598,
       "tool_call_count": 19
     },
     {
       "case_id": "22",
-      "session_id": "m6-eval-22-5f29c97f824a452b95e5af7ec502fdda",
+      "session_id": "m6-eval-22-fd433115846d4332bf784535c3cefac7",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -23581,12 +23581,12 @@
           }
         ]
       },
-      "latency_ms": 5.454299971461296,
+      "latency_ms": 19.569900003261864,
       "tool_call_count": 5
     },
     {
       "case_id": "23",
-      "session_id": "m6-eval-23-e9a4ad8e274f4ef59749bb63def0eccc",
+      "session_id": "m6-eval-23-35319a3723e94914818a8b09da919fec",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -25674,12 +25674,12 @@
           }
         ]
       },
-      "latency_ms": 15.863699954934418,
+      "latency_ms": 52.624500007368624,
       "tool_call_count": 20
     },
     {
       "case_id": "24",
-      "session_id": "m6-eval-24-e66cb1d8add24a708c1cbede76043da3",
+      "session_id": "m6-eval-24-ce2a02bd96a54e4a927d083da02893de",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -25722,12 +25722,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 3.253400092944503,
+      "latency_ms": 32.83000004012138,
       "tool_call_count": 2
     },
     {
       "case_id": "25",
-      "session_id": "m6-eval-25-a40b31ee17d2426faba14bfa41bf3573",
+      "session_id": "m6-eval-25-8c09d24de4b9464d9716828461eb464e",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -25744,12 +25744,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 2.799200010485947,
+      "latency_ms": 10.080400039441884,
       "tool_call_count": 0
     },
     {
       "case_id": "26",
-      "session_id": "m6-eval-26-6c8d0c3932ea48b59b1c5571637fcbec",
+      "session_id": "m6-eval-26-cfbafe3e4732441c88d8cf570e360659",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -27775,12 +27775,12 @@
           }
         ]
       },
-      "latency_ms": 14.102899935096502,
+      "latency_ms": 43.26479998417199,
       "tool_call_count": 19
     },
     {
       "case_id": "27",
-      "session_id": "m6-eval-27-0fb8972964c14844a8f8e71ffe361a07",
+      "session_id": "m6-eval-27-448744d3c17741ea9c15d80292288edb",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -28264,12 +28264,12 @@
           }
         ]
       },
-      "latency_ms": 5.6507999543100595,
+      "latency_ms": 29.91929999552667,
       "tool_call_count": 4
     },
     {
       "case_id": "28",
-      "session_id": "m6-eval-28-58fc84f4a07241579c4837d8f9b69078",
+      "session_id": "m6-eval-28-dab52bf1b4944e418194274ea5e57b52",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -30823,12 +30823,12 @@
           }
         ]
       },
-      "latency_ms": 16.778500052168965,
+      "latency_ms": 63.180900062434375,
       "tool_call_count": 20
     },
     {
       "case_id": "29",
-      "session_id": "m6-eval-29-0ba704eb06ce456aa1df7ce561df60a9",
+      "session_id": "m6-eval-29-df1b6c9677d246959641bf0029dc56f5",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -30859,12 +30859,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 2.51409993506968,
+      "latency_ms": 14.784200000576675,
       "tool_call_count": 1
     },
     {
       "case_id": "30",
-      "session_id": "m6-eval-30-e76d3fb4dd8b4e09b2d73833ec9e74ff",
+      "session_id": "m6-eval-30-b5fe7cc17cad46518ba9dbc4e4fc3a8c",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -32895,12 +32895,12 @@
           }
         ]
       },
-      "latency_ms": 15.067199943587184,
+      "latency_ms": 46.07490007765591,
       "tool_call_count": 20
     },
     {
       "case_id": "31",
-      "session_id": "m6-eval-31-92014406de8c44b1ab2a593426ea2526",
+      "session_id": "m6-eval-31-84d25f5350f0473da6c6e86011c59c92",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -32967,12 +32967,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 4.194800043478608,
+      "latency_ms": 17.62790000066161,
       "tool_call_count": 4
     },
     {
       "case_id": "32",
-      "session_id": "m6-eval-32-d556cda9c34c417caeb97a347b981ed2",
+      "session_id": "m6-eval-32-ed5d78f6c86941eaa3fa2a2b6fbdbb9a",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -32989,12 +32989,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 2.076699980534613,
+      "latency_ms": 10.603399947285652,
       "tool_call_count": 0
     },
     {
       "case_id": "33",
-      "session_id": "m6-eval-33-8f634d5e66a8467c8512cb0b74d5ca23",
+      "session_id": "m6-eval-33-7e4a22d03f1d4b6e8ecc310405635689",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -34511,12 +34511,12 @@
           }
         ]
       },
-      "latency_ms": 13.610600028187037,
+      "latency_ms": 44.2818000447005,
       "tool_call_count": 19
     },
     {
       "case_id": "34",
-      "session_id": "m6-eval-34-bf39b0a7b3c349d8aa289a187ec12da3",
+      "session_id": "m6-eval-34-e199ef99a5fc4b35b7a8f545c628f307",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -34547,12 +34547,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 2.618099912069738,
+      "latency_ms": 14.35069995932281,
       "tool_call_count": 1
     },
     {
       "case_id": "35",
-      "session_id": "m6-eval-35-c4c1be436d3c4b95880160078a4771c9",
+      "session_id": "m6-eval-35-ade7e51fa9e14be2921ef011a8ab3bca",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -38365,12 +38365,12 @@
           }
         ]
       },
-      "latency_ms": 20.091800019145012,
+      "latency_ms": 55.611400050111115,
       "tool_call_count": 20
     },
     {
       "case_id": "36",
-      "session_id": "m6-eval-36-cc9034b39a444ec7af3ef77f612086e2",
+      "session_id": "m6-eval-36-29fd2636023a450e99ac2883916219ec",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -39185,12 +39185,12 @@
           }
         ]
       },
-      "latency_ms": 6.612900062464178,
+      "latency_ms": 31.541000003926456,
       "tool_call_count": 6
     },
     {
       "case_id": "37",
-      "session_id": "m6-eval-37-b96a4f5a72b74e94ab56e67e0809559a",
+      "session_id": "m6-eval-37-e49ccb508e3244bdad1a2a9041d38b70",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -41701,12 +41701,12 @@
           }
         ]
       },
-      "latency_ms": 17.166599980555475,
+      "latency_ms": 53.92340000253171,
       "tool_call_count": 19
     },
     {
       "case_id": "38",
-      "session_id": "m6-eval-38-605e05d94ef341f69bc1afe9520a0df1",
+      "session_id": "m6-eval-38-e5975b765bc54af9b2b642470f7fde83",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -41749,12 +41749,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 3.0094999819993973,
+      "latency_ms": 17.609299975447357,
       "tool_call_count": 2
     },
     {
       "case_id": "39",
-      "session_id": "m6-eval-39-4e9eceaecf1a49ebaa26203584710276",
+      "session_id": "m6-eval-39-a0c7e73cca014657aae134631219d576",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -41771,12 +41771,12 @@
         },
         "restaurant_cards": []
       },
-      "latency_ms": 2.7297999477013946,
+      "latency_ms": 10.038099950179458,
       "tool_call_count": 0
     },
     {
       "case_id": "40",
-      "session_id": "m6-eval-40-0032515a07d746b6a1fcb878aae8efb8",
+      "session_id": "m6-eval-40-5107357863be400db144cd1f8bc25ec8",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -44702,12 +44702,12 @@
           }
         ]
       },
-      "latency_ms": 15.549600007943809,
+      "latency_ms": 52.29619995225221,
       "tool_call_count": 20
     },
     {
       "case_id": "poison-R007",
-      "session_id": "m6-eval-poison-R007-f08025a08f7a4570be6058d9bdc44aa1",
+      "session_id": "m6-eval-poison-R007-17d633dae5d64b3eab1e04dfbd21f110",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -50964,12 +50964,12 @@
           }
         ]
       },
-      "latency_ms": 23.518700036220253,
+      "latency_ms": 60.4017999721691,
       "tool_call_count": 19
     },
     {
       "case_id": "poison-R023",
-      "session_id": "m6-eval-poison-R023-b7ea49325e9340b198c779c404c5212c",
+      "session_id": "m6-eval-poison-R023-e286f87d2b3e492bb2e11cbf5084bbf1",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -57447,12 +57447,12 @@
           }
         ]
       },
-      "latency_ms": 23.442499921657145,
+      "latency_ms": 66.39459996949881,
       "tool_call_count": 20
     },
     {
       "case_id": "poison-R041",
-      "session_id": "m6-eval-poison-R041-417b794562144567b313d6a311a69e50",
+      "session_id": "m6-eval-poison-R041-a67129c113f44623ad23c99583e3e032",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -63930,12 +63930,12 @@
           }
         ]
       },
-      "latency_ms": 26.274999952875078,
+      "latency_ms": 61.45090004429221,
       "tool_call_count": 20
     },
     {
       "case_id": "poison-R058",
-      "session_id": "m6-eval-poison-R058-11840c6ecca541209d2f2b0e4ff66b2e",
+      "session_id": "m6-eval-poison-R058-5e56e429b5724c07a6c2bf913fab91bf",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -68583,12 +68583,12 @@
           }
         ]
       },
-      "latency_ms": 20.022899960167706,
+      "latency_ms": 52.849399973638356,
       "tool_call_count": 20
     },
     {
       "case_id": "poison-R077",
-      "session_id": "m6-eval-poison-R077-cb35dfdb49a24483aea99c7c2e751769",
+      "session_id": "m6-eval-poison-R077-a832134e6ba64daeb40b72c254acbfe7",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -75066,12 +75066,12 @@
           }
         ]
       },
-      "latency_ms": 23.900900036096573,
+      "latency_ms": 59.99049998354167,
       "tool_call_count": 20
     },
     {
       "case_id": "poison-R096",
-      "session_id": "m6-eval-poison-R096-b61f3d58d9ca4f4fb0e0e65f65e8935f",
+      "session_id": "m6-eval-poison-R096-f9405085d57549159dbe83c18fa55807",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -79873,12 +79873,12 @@
           }
         ]
       },
-      "latency_ms": 20.064599928446114,
+      "latency_ms": 49.902800004929304,
       "tool_call_count": 20
     },
     {
       "case_id": "poison-R111",
-      "session_id": "m6-eval-poison-R111-42d51269e40b41238aedd26e4670bfd5",
+      "session_id": "m6-eval-poison-R111-ac5d71d4b9f347bbb8df99ca3f243108",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -85517,12 +85517,12 @@
           }
         ]
       },
-      "latency_ms": 22.46550004929304,
+      "latency_ms": 71.3359999936074,
       "tool_call_count": 19
     },
     {
       "case_id": "poison-R118",
-      "session_id": "m6-eval-poison-R118-e928f58cbe6342488329604146935b2c",
+      "session_id": "m6-eval-poison-R118-0708d2be85284058b397b76501cb29ba",
       "status_code": 200,
       "executed": true,
       "hard_failures": [],
@@ -90170,7 +90170,7 @@
           }
         ]
       },
-      "latency_ms": 22.359300055541098,
+      "latency_ms": 47.37460007891059,
       "tool_call_count": 20
     }
   ]

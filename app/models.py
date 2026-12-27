@@ -192,6 +192,35 @@ class OrderPreview(Base):
     used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
+class AgentConversation(Base):
+    __tablename__ = "agent_conversations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[str] = mapped_column(String, index=True, nullable=False)
+    user_id: Mapped[str | None] = mapped_column(
+        String,
+        ForeignKey("users.id"),
+        index=True,
+        nullable=True,
+    )
+    last_dish_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    last_restaurant_ids: Mapped[list[str]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+    last_cuisine: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_max_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_spicy: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_mild: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_cart_dish_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+
 class PasswordResetToken(Base):
     __tablename__ = "password_reset_tokens"
 

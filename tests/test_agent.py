@@ -35,6 +35,8 @@ def clear_agent_carts(client: TestClient) -> None:
         "agent-closed",
         "agent-contract",
         "agent-multiturn",
+        "agent-context",
+        "agent-budget-context",
     ):
         client.delete(f"/cart/{session_id}")
 
@@ -234,6 +236,80 @@ def test_multi_turn_quantity_update_and_less_spicy_swap(
     assert swapped.status_code == 200
     assert swapped.json()["action"] == "answer"
     assert swapped.json()["proposed_order"]["items"][0]["dish_id"] != "D0001"
+
+
+def test_multi_turn_budget_refinement_preserves_spice_context(
+    client: TestClient,
+) -> None:
+    request = {
+        "session_id": "agent-budget-context",
+        "profile": {
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "default_budget": 500,
+        },
+        "user_lat": 12.9716,
+        "user_lng": 77.5946,
+        "delivery_address": "Test address",
+        "confirmed": False,
+    }
+    first = client.post(
+        "/agent/turn",
+        json={**request, "message": "find spicy vegetarian food"},
+    )
+    assert first.status_code == 200
+    assert first.json()["restaurant_cards"]
+
+    refined = client.post(
+        "/agent/turn",
+        json={**request, "message": "under 250 rupees"},
+    )
+    assert refined.status_code == 200
+    assert refined.json()["action"] == "answer"
+    assert refined.json()["restaurant_cards"]
+    assert all(
+        dish["price"] <= 250 and dish["spice_level"] >= 4
+        for card in refined.json()["restaurant_cards"]
+        for dish in card["dishes"]
+    )
+
+
+def test_add_second_dish_from_previous_results(
+    client: TestClient,
+) -> None:
+    session_id = "agent-context"
+    request = {
+        "session_id": session_id,
+        "profile": {
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "default_budget": 500,
+        },
+        "user_lat": 12.9716,
+        "user_lng": 77.5946,
+        "delivery_address": "Test address",
+        "confirmed": False,
+    }
+    search = client.post(
+        "/agent/turn",
+        json={**request, "message": "show vegetarian food"},
+    )
+    dish_ids = [
+        dish["id"]
+        for card in search.json()["restaurant_cards"]
+        for dish in card["dishes"]
+    ]
+    assert len(dish_ids) >= 2
+
+    added = client.post(
+        "/agent/turn",
+        json={**request, "message": "add the second dish to my cart"},
+    )
+    assert added.status_code == 200
+    assert added.json()["action"] == "answer"
+    assert added.json()["proposed_order"]["items"][0]["dish_id"] == dish_ids[1]
 
 
 def test_natural_language_budget_spice_and_hinglish_quantity(

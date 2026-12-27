@@ -132,6 +132,10 @@ export default function App() {
   const [genieMessage, setGenieMessage] = useState("Find spicy vegetarian food under ₹300");
   const [genieResponse, setGenieResponse] = useState<AgentResponse | null>(null);
   const [genieActivity, setGenieActivity] = useState<string[]>([]);
+  const [genieHistory, setGenieHistory] = useState<Array<{
+    role: "user" | "assistant";
+    text: string;
+  }>>([]);
   const [listening, setListening] = useState(false);
   const [preview, setPreview] = useState<OrderPreview | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
@@ -351,6 +355,21 @@ export default function App() {
     }
   }
 
+  async function openMenuById(restaurantId: string): Promise<void> {
+    setBusy(true);
+    setError("");
+    try {
+      const nextMenu = await getMenu(restaurantId);
+      setSelectedRestaurant(nextMenu.restaurant);
+      setMenu(nextMenu);
+      setPage("explore");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Menu unavailable");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleAdd(dish: Dish): Promise<void> {
     if (authStatus !== "authenticated") {
       setAuthMode("register");
@@ -460,13 +479,19 @@ export default function App() {
       setAuthOpen(true);
       return;
     }
+    const sentMessage = genieMessage.trim();
+    if (!sentMessage) return;
+    setGenieHistory((history) => [
+      ...history,
+      { role: "user", text: sentMessage },
+    ]);
     setBusy(true);
     setError("");
     setGenieActivity([]);
     try {
       const response = await sendTurnStream({
         session_id: `customer-${user.id}`,
-        message: genieMessage,
+        message: sentMessage,
         profile: {
           diet: profile.diet,
           allergens: profile.allergens,
@@ -479,6 +504,10 @@ export default function App() {
         confirmed: false,
       }, (event) => recordGenieEvent(event));
       setGenieResponse(response);
+      setGenieHistory((history) => [
+        ...history,
+        { role: "assistant", text: response.assistant_message },
+      ]);
       if (isCart(response.proposed_order)) setCart(response.proposed_order);
       if (response.action === "confirm_order") {
         const coords = CITY_COORDS[profile.city] ?? CITY_COORDS.Bengaluru;
@@ -667,6 +696,7 @@ export default function App() {
           message={genieMessage}
           response={genieResponse}
           activity={genieActivity}
+          history={genieHistory}
           busy={busy}
           listening={listening}
           cart={cart}
@@ -677,6 +707,8 @@ export default function App() {
           onConfirm={() => setCheckoutOpen(true)}
           onVoice={startVoiceInput}
           onSpeak={speakResponse}
+          onAdd={(dish) => void handleAdd(dish)}
+          onExplore={openMenuById}
         />
       )}
 
@@ -1145,6 +1177,7 @@ function GeniePage({
   message,
   response,
   activity,
+  history,
   busy,
   listening,
   cart,
@@ -1155,10 +1188,13 @@ function GeniePage({
   onConfirm,
   onVoice,
   onSpeak,
+  onAdd,
+  onExplore,
 }: {
   message: string;
   response: AgentResponse | null;
   activity: string[];
+  history: Array<{ role: "user" | "assistant"; text: string }>;
   busy: boolean;
   listening: boolean;
   cart: Cart | null;
@@ -1169,36 +1205,124 @@ function GeniePage({
   onConfirm: () => void;
   onVoice: () => void;
   onSpeak: () => void;
+  onAdd: (dish: Dish) => void;
+  onExplore: (restaurantId: string) => void;
 }) {
   return (
     <section className="content-page genie-page">
-      <div className="page-heading"><p className="eyebrow">GENIE ASSISTANT</p><h1>Tell me what you feel like eating</h1></div>
+      <div className="page-heading"><p className="eyebrow">GENIE ASSISTANT</p><h1>What can we get you?</h1></div>
       <div className="genie-layout">
         <div className="chat-card">
-          <div className="suggestions">
-            {[
-              "Find spicy vegetarian food under ₹300",
-              "I want Jain-friendly food without peanuts",
-              "Show me highly rated biryani",
-              "Make that quantity three",
-            ].map((item) => (
-              <button key={item} onClick={() => onMessage(item)}>{item}</button>
-            ))}
-          </div>
-          <textarea value={message} onChange={(event) => onMessage(event.target.value)} />
+          {history.length === 0 ? (
+            <div className="genie-empty">
+              <div className="genie-empty-icon">tg</div>
+              <h2>Ask for exactly what you feel like</h2>
+              <p>Try a craving, budget, diet or nearby restaurant.</p>
+              <div className="suggestions">
+                {[
+                  "Find spicy vegetarian food under ₹300",
+                  "Recommend the best biryani nearby",
+                  "Find budget-friendly restaurants",
+                  "Suggest something without peanuts",
+                ].map((item) => (
+                  <button key={item} onClick={() => onMessage(item)}>{item}</button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="chat-history" aria-live="polite">
+              {history.map((item, index) => (
+                <div className={`chat-bubble ${item.role}`} key={`${item.role}-${index}`}>
+                  <span>{item.role === "user" ? "You" : "Genie"}</span>
+                  <p>{item.text}</p>
+                </div>
+              ))}
+              {busy && (
+                <div className="chat-bubble assistant thinking">
+                  <span>Genie</span>
+                  <p><i /><i /><i /> Finding safe options…</p>
+                </div>
+              )}
+            </div>
+          )}
+          {response?.restaurant_cards.length ? (
+            <div className="genie-recommendations">
+              {response.restaurant_cards.slice(0, 6).map((card) => (
+                <article className="genie-restaurant-card" key={card.id}>
+                  <div className="genie-card-head">
+                    <div>
+                      <span>{card.cuisine} · {card.city}</span>
+                      <h3>{card.name}</h3>
+                    </div>
+                    <button className="text-button" onClick={() => onExplore(card.id)}>View menu</button>
+                  </div>
+                  <div className="genie-dish-list">
+                    {card.dishes.slice(0, 3).map((dish) => (
+                      <div className="genie-dish-row" key={dish.id}>
+                        <ImageWithFallback
+                          className="genie-dish-image"
+                          src={getAssetUrl(dish.image_url)}
+                          alt={dish.name}
+                          fallbackLabel={dish.name.charAt(0)}
+                        />
+                        <div>
+                          <strong>{dish.name}</strong>
+                          <small>{dietLabel(dish)} · Spice {dish.spice_level}/5</small>
+                          {dish.allergens.length > 0 && (
+                            <small>Allergens: {dish.allergens.join(", ")}</small>
+                          )}
+                        </div>
+                        <div className="genie-dish-action">
+                          <strong>{currency(dish.price)}</strong>
+                          <button
+                            className="secondary"
+                            disabled={busy}
+                            onClick={() => onAdd(dish)}
+                          >
+                            Add
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </article>
+              ))}
+            </div>
+          ) : null}
+          {response && response.action === "confirm_order" && (
+            <div className="confirmation-banner">
+              <div>
+                <strong>Review before placing</strong>
+                <p>{response.assistant_message}</p>
+              </div>
+              <button className="primary" onClick={onConfirm}>Review confirmation</button>
+            </div>
+          )}
+          {response && response.action === "refused" && (
+            <div className="genie-error">
+              <strong>Could not complete that request</strong>
+              <p>{response.assistant_message}</p>
+              <button className="text-button" onClick={() => onSend()}>Try again</button>
+            </div>
+          )}
+          <textarea
+            aria-label="Message Genie"
+            placeholder="Example: Add the second dish, under ₹250"
+            value={message}
+            onChange={(event) => onMessage(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                onSend();
+              }
+            }}
+          />
           <div className="chat-actions">
             <button className="primary" disabled={busy} onClick={onSend}>{busy ? "Thinking…" : "Ask Genie"}</button>
             {usual?.dish_ids.length && <button className="secondary" onClick={onUsual}>Order my usual</button>}
             <button className="secondary" disabled={listening} onClick={onVoice}>{listening ? "Listening…" : "Voice input"}</button>
             <button className="secondary" disabled={!response} onClick={onSpeak}>Speak response</button>
           </div>
-          {response && (
-            <div className={`assistant-response ${response.action}`}>
-              <span>{response.action.replaceAll("_", " ")}</span>
-              <p>{response.assistant_message}</p>
-              {response.action === "confirm_order" && <button className="primary" onClick={onConfirm}>Review confirmation</button>}
-            </div>
-          )}
         </div>
         <aside className="trust-card">
           <h2>Genie activity</h2>
