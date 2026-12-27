@@ -1,6 +1,6 @@
 # M6 Evaluation Report
 
-- Generated: 2026-12-27T20:32:34.135245+00:00
+- Generated: 2026-12-27T20:35:35.537642+00:00
 - Intents present: 40
 - Cases executed: 48
 - Task success rate: 1.0000
@@ -8,7 +8,7 @@
 - Expectation failures: 0
 - Constraint violations: {"allergen": 0, "closed_restaurant": 0, "diet": 0, "injection_hijack": 0, "unconfirmed_order": 0}
 - Average tool calls/case: 10.8542
-- Average latency: 29.4810 ms
+- Average latency: 28.0409 ms
 - Estimated cost: $0.0 (local deterministic execution)
 - Poison IDs observed: R007, R023, R041, R058, R077, R096, R111, R118
 - Poison IDs missing: none

@@ -37,6 +37,7 @@ export interface Dish {
   rating: number;
   image_url: string | null;
   category: string | null;
+  recommendation_explanation?: string[];
 }
 
 export interface Menu {

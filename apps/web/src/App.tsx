@@ -1271,6 +1271,11 @@ function GeniePage({
                           {dish.allergens.length > 0 && (
                             <small>Allergens: {dish.allergens.join(", ")}</small>
                           )}
+                          {dish.recommendation_explanation?.slice(0, 2).map((reason) => (
+                            <small className="recommendation-reason" key={reason}>
+                              {reason}
+                            </small>
+                          ))}
                         </div>
                         <div className="genie-dish-action">
                           <strong>{currency(dish.price)}</strong>

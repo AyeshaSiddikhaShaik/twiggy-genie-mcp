@@ -205,7 +205,7 @@ class AgentTurnRequest(BaseModel):
 
 
 class SanitizedDishResponse(DishResponse):
-    pass
+    recommendation_explanation: list[str] = Field(default_factory=list)
 
 
 class SanitizedRestaurantCard(BaseModel):

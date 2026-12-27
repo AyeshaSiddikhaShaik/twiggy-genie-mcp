@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
+from agent.ranking import rank_dishes
 from agent.sanitizer import sanitize_description
 from app.models import (
     CartItem,
@@ -388,7 +389,7 @@ def _search_restaurants(
     user_lng = float(arguments.get("user_lng") or 77.5946)
     results: list[dict[str, object]] = []
     for restaurant in query.order_by(Restaurant.id).all():
-        dishes = [
+        filtered_dishes = [
             dish
             for dish in db.query(Dish)
             .filter(Dish.restaurant_id == restaurant.id)
@@ -413,8 +414,36 @@ def _search_restaurants(
                 or dish.spice_level >= int(min_spice)
             )
         ]
-        if not dishes:
+        budget_limit = (
+            float(max_price)
+            if max_price is not None
+            else float(profile.default_budget)
+        )
+        ranked = rank_dishes(
+            dishes=filtered_dishes,
+            restaurant=restaurant,
+            diet=diet,
+            allergens=profile.allergens,
+            max_price=budget_limit,
+            query=query_text,
+            cuisine=(
+                str(arguments["cuisine"])
+                if arguments.get("cuisine") is not None
+                else None
+            ),
+            category=category or None,
+            spicy=(
+                min_spice is not None
+                and int(min_spice) >= 4
+            ),
+            mild=(
+                exact_spice is not None
+                and int(exact_spice) <= 2
+            ),
+        )
+        if not ranked:
             continue
+        dishes = [ranked_dish.dish for ranked_dish in ranked]
         prep = max(dish.prep_minutes for dish in dishes)
         eta = calculate_eta_minutes(
             prep,
@@ -444,8 +473,13 @@ def _search_restaurants(
                         "spice_level": dish.spice_level,
                         "price": float(dish.price),
                         "allergens": dish.allergens,
+                        "ranking_score": ranked_item.score,
+                        "recommendation_reasons": list(ranked_item.reasons),
                     }
-                    for dish in deduplicate_exact_dishes(dishes)
+                    for ranked_item in ranked
+                    for dish in (
+                        deduplicate_exact_dishes([ranked_item.dish])
+                    )
                 ],
             }
         )

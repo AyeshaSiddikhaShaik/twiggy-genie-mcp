@@ -486,6 +486,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #88ba9f; outline-
 }
 .genie-dish-row div:not(.genie-dish-action) { display: grid; gap: 3px; }
 .genie-dish-row small { color: var(--muted); }
+.recommendation-reason { color: var(--green) !important; font-weight: 750; }
 .genie-dish-action { display: grid; justify-items: end; gap: 6px; }
 .genie-dish-action button { padding: 7px 10px; }
 .confirmation-banner {

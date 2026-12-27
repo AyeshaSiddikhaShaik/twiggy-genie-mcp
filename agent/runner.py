@@ -8,6 +8,7 @@ from typing import Any, Literal
 from sqlalchemy.orm import Session
 
 from agent.policy import PolicyDecision, PolicyEngine
+from agent.ranking import rank_dishes
 from agent.sanitizer import sanitize_description
 from agent.tools import CommerceTools
 from app.models import AgentConversation, Dish, Restaurant
@@ -747,15 +748,20 @@ class AgentRunner:
                 )
 
             if dishes:
-                if "cheaper" in effective_lowered or "budget" in effective_lowered:
-                    dishes.sort(key=lambda dish: (float(dish.price), -float(dish.rating)))
-                elif highly_rated:
-                    dishes.sort(
-                        key=lambda dish: (
-                            -float(dish.rating),
-                            float(dish.price),
-                        )
-                    )
+                ranked_dishes = rank_dishes(
+                    dishes=dishes,
+                    restaurant=restaurant,
+                    diet=request.profile.diet,
+                    allergens=request.profile.allergens,
+                    max_price=max_price,
+                    query=effective_lowered,
+                    cuisine=requested_cuisine,
+                    category=requested_category,
+                    spicy=spicy,
+                    mild=mild,
+                )
+                if not ranked_dishes:
+                    continue
                 restaurant_cards.append(
                     SanitizedRestaurantCard(
                         id=restaurant.id,
@@ -770,8 +776,16 @@ class AgentRunner:
                         rating=restaurant.rating,
                         image_url=restaurant_image_url(restaurant.id),
                         dishes=[
-                            SanitizedDishResponse.model_validate(dish)
-                            for dish in dishes
+                            SanitizedDishResponse.model_validate(
+                                ranked.dish.model_dump()
+                            ).model_copy(
+                                update={
+                                    "recommendation_explanation": list(
+                                        ranked.reasons
+                                    )
+                                }
+                            )
+                            for ranked in ranked_dishes
                         ],
                     )
                 )

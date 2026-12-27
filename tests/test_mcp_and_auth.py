@@ -195,6 +195,8 @@ def test_mcp_dish_discovery_filters_grounded_menu_data(
         dish["veg_type"] == "veg"
         and float(dish["price"]) <= 250
         and "peanut" not in {str(item).lower() for item in dish["allergens"]}
+        and dish["ranking_score"] >= 0
+        and dish["recommendation_reasons"]
         for restaurant in search["restaurants"]
         for dish in restaurant["dishes"]
     )

@@ -350,6 +350,7 @@ def test_smart_discovery_supports_categories_and_dish_names(
             "peanut" not in dish["allergens"]
             and dish["veg_type"] == "veg"
             and dish["price"] <= 250
+            and dish["recommendation_explanation"]
             for card in cards
             for dish in card["dishes"]
         )
