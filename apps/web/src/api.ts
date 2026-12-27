@@ -14,6 +14,16 @@ const API_BASE =
   import.meta.env.VITE_API_BASE ?? "http://localhost:8000";
 const TOKEN_KEY = "twiggy_access_token";
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -33,6 +43,11 @@ export interface RegisterInput {
 export interface LoginInput {
   email: string;
   password: string;
+}
+
+export interface ForgotPasswordResponse {
+  message: string;
+  dev_reset_token?: string;
 }
 
 export interface TurnRequest {
@@ -85,19 +100,37 @@ async function request<T>(
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+    });
+  } catch {
+    throw new ApiError(
+      "The server is unavailable. Check your connection and try again.",
+      0,
+    );
+  }
   if (!response.ok) {
     let detail = `Request failed (${response.status})`;
     try {
-      const body = await response.json() as { detail?: string };
-      if (body.detail) detail = body.detail;
+      const body = await response.json() as {
+        detail?: string | Array<{ msg?: string }>;
+      };
+      if (typeof body.detail === "string") {
+        detail = body.detail;
+      } else if (Array.isArray(body.detail)) {
+        detail =
+          body.detail
+            .map((item) => item.msg)
+            .filter((item): item is string => Boolean(item))
+            .join(" ") || detail;
+      }
     } catch {
       // Keep the status-based fallback.
     }
-    throw new Error(detail);
+    throw new ApiError(detail, response.status);
   }
   return response.json() as Promise<T>;
 }
@@ -116,6 +149,31 @@ export async function login(input: LoginInput): Promise<void> {
     body: JSON.stringify(input),
   });
   setToken(result.token);
+}
+
+export async function forgotPassword(
+  email: string,
+): Promise<ForgotPasswordResponse> {
+  return request<ForgotPasswordResponse>(
+    "/api/auth/forgot-password",
+    {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    },
+  );
+}
+
+export async function resetPassword(
+  token: string,
+  password: string,
+): Promise<{ message: string }> {
+  return request<{ message: string }>(
+    "/api/auth/reset-password",
+    {
+      method: "POST",
+      body: JSON.stringify({ token, password }),
+    },
+  );
 }
 
 export async function getMe(): Promise<AuthUser> {

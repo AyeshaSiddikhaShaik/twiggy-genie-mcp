@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 import json
 import os
+import smtplib
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -12,7 +13,15 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from agent.runner import get_audit, run_turn
-from app.auth import authenticate, create_eval_token, login, register
+from app.auth import (
+    authenticate,
+    create_eval_token,
+    create_password_reset,
+    login,
+    register,
+    reset_password,
+    send_password_reset_email,
+)
 from app.database import Base, engine, ensure_schema, get_db
 from app.mcp import McpToolError, execute_tool, handle_mcp
 from app.models import CartItem, Dish, Order, Restaurant, User, UserProfile
@@ -26,6 +35,7 @@ from app.schemas import (
     CartResponse,
     DishResponse,
     EvalTokenRequest,
+    ForgotPasswordRequest,
     HealthResponse,
     LoginRequest,
     MenuResponse,
@@ -34,6 +44,7 @@ from app.schemas import (
     OrderResponse,
     ProfileUpdateRequest,
     RegisterRequest,
+    ResetPasswordRequest,
     RestaurantResponse,
     TokenResponse,
     UserCartAddRequest,
@@ -93,6 +104,47 @@ def auth_login(
     db: Session = Depends(get_db),
 ) -> TokenResponse:
     return TokenResponse(token=login(db, request))
+
+
+@app.post("/api/auth/forgot-password")
+def auth_forgot_password(
+    request: ForgotPasswordRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    raw_token = create_password_reset(db, request)
+    response: dict[str, object] = {
+        "message": (
+            "If an account exists for that email, password recovery "
+            "instructions have been sent."
+        )
+    }
+    if raw_token is None:
+        return response
+
+    if os.getenv("SMTP_HOST"):
+        try:
+            send_password_reset_email(request.email.strip().lower(), raw_token)
+        except (smtplib.SMTPException, OSError, RuntimeError, ValueError) as error:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Password recovery email could not be sent",
+            ) from error
+    elif os.getenv("PASSWORD_RESET_DEV_MODE", "false").lower() == "true":
+        response["dev_reset_token"] = raw_token
+    return response
+
+
+@app.post("/api/auth/reset-password")
+def auth_reset_password(
+    request: ResetPasswordRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    if not reset_password(db, request):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Reset token is invalid, expired, or already used",
+        )
+    return {"message": "Password updated successfully"}
 
 
 @app.get("/api/auth/me", response_model=AuthMeResponse)

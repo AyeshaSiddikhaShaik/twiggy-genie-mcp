@@ -71,6 +71,7 @@ button:disabled { cursor: wait; opacity: .55; }
 }
 .account { display: flex; align-items: center; gap: 4px; }
 .account .primary { color: white; }
+.session-check { color: var(--muted); font-size: .78rem; }
 
 .primary, .secondary {
   border: 0;
@@ -377,6 +378,33 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #88ba9f; outline-
 .modal h2 { margin: 6px 0 22px; font-size: 2rem; }
 .modal form { display: grid; gap: 12px; }
 .modal form label { display: grid; gap: 6px; font-size: .78rem; font-weight: 800; }
+.password-field {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+.password-field button {
+  border: 1px solid #b9c9c1;
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-weight: 800;
+}
+.auth-links {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+}
+.notice {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--green-soft);
+  color: var(--green);
+  overflow-wrap: anywhere;
+}
 .modal-close {
   position: absolute;
   top: 14px;

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
+import os
+import smtplib
+from email.message import EmailMessage
 from hmac import compare_digest
 from secrets import token_urlsafe
 from uuid import uuid4
@@ -9,11 +12,13 @@ from uuid import uuid4
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.models import AuthToken, User, UserProfile
+from app.models import AuthToken, PasswordResetToken, User, UserProfile
 from app.schemas import (
     EvalTokenRequest,
     LoginRequest,
+    ForgotPasswordRequest,
     RegisterRequest,
+    ResetPasswordRequest,
 )
 
 
@@ -160,3 +165,93 @@ def login(db: Session, request: LoginRequest) -> str:
             detail="Invalid email or password",
         )
     return issue_token(db, user.id)
+
+
+def create_password_reset(db: Session, request: ForgotPasswordRequest) -> str | None:
+    email = request.email.strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if user is None:
+        return None
+
+    now = datetime.now(UTC)
+    (
+        db.query(PasswordResetToken)
+        .filter(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+        )
+        .update(
+            {PasswordResetToken.used_at: now},
+            synchronize_session=False,
+        )
+    )
+    raw_token = token_urlsafe(32)
+    db.add(
+        PasswordResetToken(
+            token_hash=_token_hash(raw_token),
+            user_id=user.id,
+            created_at=now,
+            expires_at=now + timedelta(minutes=15),
+            used_at=None,
+        )
+    )
+    db.commit()
+    return raw_token
+
+
+def reset_password(db: Session, request: ResetPasswordRequest) -> bool:
+    reset = db.get(PasswordResetToken, _token_hash(request.token))
+    now = datetime.now(UTC)
+    if reset is None:
+        return False
+    expires_at = reset.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if (
+        reset.used_at is not None
+        or expires_at <= now
+    ):
+        return False
+
+    user = db.get(User, reset.user_id)
+    if user is None:
+        return False
+    user.password_hash = password_hash(request.password)
+    reset.used_at = now
+    db.query(AuthToken).filter(AuthToken.user_id == user.id).delete(
+        synchronize_session=False
+    )
+    db.commit()
+    return True
+
+
+def send_password_reset_email(email: str, raw_token: str) -> None:
+    host = os.getenv("SMTP_HOST")
+    if not host:
+        raise RuntimeError("SMTP_HOST is not configured")
+
+    base_url = os.getenv(
+        "PASSWORD_RESET_URL_BASE",
+        "http://localhost:5173/?reset_token=",
+    )
+    reset_url = f"{base_url}{raw_token}"
+    message = EmailMessage()
+    message["Subject"] = "Twiggy Genie password reset"
+    message["From"] = os.getenv("SMTP_FROM", "no-reply@twiggy.local")
+    message["To"] = email
+    message.set_content(
+        "Use this one-time link to reset your Twiggy Genie password:\n\n"
+        f"{reset_url}\n\n"
+        "This link expires in 15 minutes."
+    )
+
+    port = int(os.getenv("SMTP_PORT", "587"))
+    use_tls = os.getenv("SMTP_USE_TLS", "true").lower() == "true"
+    username = os.getenv("SMTP_USER")
+    password = os.getenv("SMTP_PASSWORD")
+    with smtplib.SMTP(host, port, timeout=10) as smtp:
+        if use_tls:
+            smtp.starttls()
+        if username:
+            smtp.login(username, password or "")
+        smtp.send_message(message)

@@ -50,6 +50,8 @@ remain for backward compatibility and are isolated to `user_id IS NULL`.
 5. Authenticated customer cart/order routes query `user_id`.
 6. Authenticated agent requests replace client profile claims with the
    server-side profile and address.
+7. The React `AuthProvider` restores the session from `GET /api/auth/me`
+   and exposes one shared state to all protected pages.
 
 Evaluation tokens create a fresh user/profile and are kept for competition
 testing. They are not exposed as normal customer login credentials.
@@ -64,6 +66,17 @@ testing. They are not exposed as normal customer login credentials.
   logic and the authenticated user.
 - Legacy session routes filter `user_id IS NULL`.
 - Order detail, advance and cancel routes require bearer authentication.
+
+## Password recovery
+
+`POST /api/auth/forgot-password` returns the same public response for known
+and unknown emails. For a known email, it creates a random 15-minute reset
+token, stores only its SHA-256 hash, and invalidates older unused reset tokens.
+
+`POST /api/auth/reset-password` validates the hash, expiry and one-time use.
+It updates the PBKDF2 password hash, marks the token used and deletes all
+existing bearer tokens for that user. SMTP is optional; development mode can
+return a raw token only when explicitly enabled.
 
 ## Agent execution flow
 

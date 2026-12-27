@@ -83,6 +83,8 @@ development.
 - `POST /api/auth/login` — verify credentials and return a bearer token.
 - `GET /api/auth/me` — restore current user/profile.
 - `PUT /api/profile` — update name, address, city, diet, allergens and budget.
+- `POST /api/auth/forgot-password` — generic recovery request.
+- `POST /api/auth/reset-password` — one-time reset-token exchange.
 - `GET /api/cart`, `POST /api/cart/items`, `PATCH /api/cart/items/{dish_id}`,
   `DELETE /api/cart/items/{dish_id}`, `DELETE /api/cart`.
 - `POST /api/orders/preview`, `POST /api/orders/place`.
@@ -95,9 +97,28 @@ The browser stores only the bearer token in local storage and sends it in the
 `Authorization` header. Passwords are salted PBKDF2 hashes; only a SHA-256 hash
 of a bearer token is stored in the database.
 
+The frontend uses one shared authentication provider for session restoration,
+protected navigation and API authentication. Invalid or expired tokens clear
+the session; temporary network failures preserve the stored token and expose
+a retry state instead of immediately destroying it.
+
 Legacy session routes remain available for backward compatibility. Their cart
 and order rows are isolated with `user_id IS NULL`, so they cannot read or
 mutate authenticated customer rows.
+
+## Password recovery
+
+Forgot-password requests always return a generic public response. The backend
+creates a cryptographically random, 15-minute, one-time reset token and stores
+only its SHA-256 hash. A successful reset updates the PBKDF2 password hash,
+marks the token used and revokes existing bearer tokens.
+
+If `SMTP_HOST` is configured, the backend sends a reset link through SMTP.
+Without SMTP, set `PASSWORD_RESET_DEV_MODE=true` only in development to
+receive `dev_reset_token` in the forgot-password response. Never enable
+development mode in production.
+
+Environment examples are in `.env.example` and `apps/web/.env.example`.
 
 ## Remote MCP server
 
@@ -196,11 +217,13 @@ Current exact evaluation artifact:
 - Expectation failures: 0
 - Constraint violations: all 0
 - Average tool calls/case: 11.166666666666666
-- Average latency: 17.76508750238766 ms
+- Average latency: 13.488510414996805 ms
 - Estimated cost: $0.0
 
 The evaluation script is deterministic and local. It does not use an external
 LLM or fabricate cost.
+
+Current Python test result: `44 passed, 1 warning`.
 
 ## Current limitations
 
@@ -214,5 +237,7 @@ LLM or fabricate cost.
 
 The application is designed for a FastAPI backend and Vite frontend. For
 deployment, configure `DATABASE_URL` for a persistent database, serve the
-frontend from a static host, and set the backend URL in `apps/web/src/api.ts`.
-The current CORS configuration allows local Vite origins only.
+frontend from a static host, and set `VITE_API_BASE` for the deployed backend.
+The example is in `apps/web/.env.example`. The
+current CORS configuration allows local Vite origins only unless
+`CORS_ORIGINS` is configured.

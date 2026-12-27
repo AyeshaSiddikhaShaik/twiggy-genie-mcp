@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+import hashlib
 from uuid import uuid4
 
 import pytest
@@ -6,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import Dish, OrderPreview
+from app.models import Dish, OrderPreview, PasswordResetToken
 
 
 @pytest.fixture(scope="module")
@@ -530,6 +531,169 @@ def test_authenticated_agent_uses_server_profile_not_client_claims(
         for card in cards
         for dish in card["dishes"]
     )
+
+
+def test_password_reset_one_time_and_session_invalidation(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PASSWORD_RESET_DEV_MODE", "true")
+    email = f"reset-{uuid4().hex}@example.com"
+    registered = client.post(
+        "/api/auth/register",
+        json={
+            "email": email,
+            "password": "old-password",
+            "name": "Reset Test",
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "budget": 500,
+        },
+    )
+    assert registered.status_code == 200
+    old_token = registered.json()["token"]
+
+    unrelated_email = f"unrelated-{uuid4().hex}@example.com"
+    unrelated = client.post(
+        "/api/auth/register",
+        json={
+            "email": unrelated_email,
+            "password": "unrelated-password",
+            "name": "Unrelated",
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "budget": 500,
+        },
+    )
+    assert unrelated.status_code == 200
+
+    forgot = client.post(
+        "/api/auth/forgot-password",
+        json={"email": email},
+    )
+    assert forgot.status_code == 200
+    raw_reset = forgot.json()["dev_reset_token"]
+
+    reset = client.post(
+        "/api/auth/reset-password",
+        json={"token": raw_reset, "password": "new-password"},
+    )
+    assert reset.status_code == 200
+
+    old_login = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "old-password"},
+    )
+    assert old_login.status_code == 401
+    new_login = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "new-password"},
+    )
+    assert new_login.status_code == 200
+
+    old_session = client.get(
+        "/api/auth/me",
+        headers=auth_headers(old_token),
+    )
+    assert old_session.status_code == 401
+
+    reused = client.post(
+        "/api/auth/reset-password",
+        json={"token": raw_reset, "password": "another-password"},
+    )
+    assert reused.status_code == 400
+
+    unrelated_login = client.post(
+        "/api/auth/login",
+        json={
+            "email": unrelated_email,
+            "password": "unrelated-password",
+        },
+    )
+    assert unrelated_login.status_code == 200
+
+
+def test_password_reset_expired_token_is_rejected(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PASSWORD_RESET_DEV_MODE", "true")
+    email = f"expired-reset-{uuid4().hex}@example.com"
+    client.post(
+        "/api/auth/register",
+        json={
+            "email": email,
+            "password": "old-password",
+            "name": "Expired Reset",
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "budget": 500,
+        },
+    )
+    forgot = client.post(
+        "/api/auth/forgot-password",
+        json={"email": email},
+    )
+    raw_reset = forgot.json()["dev_reset_token"]
+    with SessionLocal() as db:
+        reset_row = db.get(
+            PasswordResetToken,
+            hashlib.sha256(raw_reset.encode("utf-8")).hexdigest(),
+        )
+        assert reset_row is not None
+        reset_row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+        db.commit()
+
+    response = client.post(
+        "/api/auth/reset-password",
+        json={"token": raw_reset, "password": "new-password"},
+    )
+    assert response.status_code == 400
+
+
+def test_forgot_password_does_not_enumerate_accounts(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PASSWORD_RESET_DEV_MODE", "true")
+    response = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "unknown-user@example.invalid"},
+    )
+    assert response.status_code == 200
+    assert "dev_reset_token" not in response.json()
+    assert "If an account exists" in response.json()["message"]
+
+
+def test_auth_endpoints_reject_invalid_email(
+    client: TestClient,
+) -> None:
+    register = client.post(
+        "/api/auth/register",
+        json={
+            "email": "not-an-email",
+            "password": "password123",
+            "name": "Invalid Email",
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "budget": 500,
+        },
+    )
+    login = client.post(
+        "/api/auth/login",
+        json={"email": "not-an-email", "password": "password123"},
+    )
+    forgot = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "not-an-email"},
+    )
+    assert register.status_code == 422
+    assert login.status_code == 422
+    assert forgot.status_code == 422
 
 
 def test_authenticated_agent_stream_emits_real_audit_events(

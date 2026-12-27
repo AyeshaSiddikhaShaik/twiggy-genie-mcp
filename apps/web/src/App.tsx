@@ -1,26 +1,30 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   addToCart,
   cancelOrder,
   clearCart,
-  clearToken,
+  forgotPassword,
   getCart,
-  getMe,
   getMenu,
   getOrder,
   getOrders,
   getRestaurants,
-  getToken,
   getUsualOrder,
-  login,
   placeOrder,
   previewOrder,
-  register,
   removeCartItem,
+  resetPassword,
   sendTurnStream,
   updateCartItem,
   updateProfile,
 } from "./api";
+import type { ForgotPasswordResponse } from "./api";
+import { useAuth, type AuthStatus } from "./AuthContext";
 import type { AgentStreamEvent } from "./api";
 import type {
   AgentResponse,
@@ -36,7 +40,7 @@ import type {
 } from "./types";
 
 type Page = "home" | "explore" | "cart" | "genie" | "orders" | "profile";
-type AuthMode = "login" | "register";
+type AuthMode = "login" | "register" | "forgot" | "reset";
 
 interface SpeechRecognitionLike {
   lang: string;
@@ -96,9 +100,16 @@ function isCart(value: AgentResponse["proposed_order"]): value is Cart {
 }
 
 export default function App() {
+  const {
+    status: authStatus,
+    user,
+    error: authStateError,
+    login: authLogin,
+    register: authRegister,
+    logout: authLogout,
+    retry: retryAuth,
+  } = useAuth();
   const [page, setPage] = useState<Page>("home");
-  const [token, setTokenState] = useState(getToken());
-  const [user, setUser] = useState<{ id: string; email: string; profile: Profile } | null>(null);
   const [profile, setProfile] = useState<Profile>(EMPTY_PROFILE);
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
   const [selectedRestaurant, setSelectedRestaurant] = useState<Restaurant | null>(null);
@@ -116,6 +127,7 @@ export default function App() {
   const [authMode, setAuthMode] = useState<AuthMode>("login");
   const [authError, setAuthError] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
+  const [resetToken, setResetToken] = useState("");
   const [genieMessage, setGenieMessage] = useState("Find spicy vegetarian food under ₹300");
   const [genieResponse, setGenieResponse] = useState<AgentResponse | null>(null);
   const [genieActivity, setGenieActivity] = useState<string[]>([]);
@@ -127,33 +139,49 @@ export default function App() {
   const [trackedOrder, setTrackedOrder] = useState<Order | null>(null);
 
   useEffect(() => {
-    if (!token) {
-      setUser(null);
+    if (authStatus === "unauthenticated") {
       setProfile(EMPTY_PROFILE);
       setCart(null);
       setOrders([]);
+      setUsual(null);
+      setTrackedOrderId("");
+      setTrackedOrder(null);
+      setUsual(null);
       return;
     }
+    if (authStatus !== "authenticated" || !user) return;
     let active = true;
-    void Promise.all([getMe(), getCart(), getOrders(), getUsualOrder()])
-      .then(([current, currentCart, currentOrders, currentUsual]) => {
+    void Promise.all([getCart(), getOrders(), getUsualOrder()])
+      .then(([currentCart, currentOrders, currentUsual]) => {
         if (!active) return;
-        setUser(current);
-        setProfile(current.profile);
+        setProfile(user.profile);
         setCart(currentCart);
         setOrders(currentOrders);
         setUsual(currentUsual);
       })
       .catch((caught) => {
         if (!active) return;
-        clearToken();
-        setTokenState(null);
         setError(caught instanceof Error ? caught.message : "Session expired");
       });
     return () => {
       active = false;
     };
-  }, [token]);
+  }, [authStatus, user]);
+
+  useEffect(() => {
+    const tokenFromUrl = new URLSearchParams(window.location.search).get(
+      "reset_token",
+    );
+    if (tokenFromUrl) {
+      setResetToken(tokenFromUrl);
+      setAuthMode("reset");
+      setAuthOpen(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authStateError) setError(authStateError);
+  }, [authStateError]);
 
   useEffect(() => {
     let active = true;
@@ -204,9 +232,21 @@ export default function App() {
   }, [restaurants, search]);
 
   function requireAuth(nextPage: Page): void {
-    if (!token && ["cart", "genie", "orders", "profile"].includes(nextPage)) {
+    if (
+      authStatus === "unauthenticated"
+      && ["cart", "genie", "orders", "profile"].includes(nextPage)
+    ) {
       setAuthMode("login");
       setAuthOpen(true);
+      return;
+    }
+    if (authStatus === "checking") {
+      setError("Checking your session...");
+      return;
+    }
+    if (authStatus === "offline") {
+      setError("Session verification is unavailable. Retry the session.");
+      void retryAuth();
       return;
     }
     setPage(nextPage);
@@ -228,7 +268,7 @@ export default function App() {
     setAuthError("");
     try {
       if (mode === "register") {
-        await register({
+        await authRegister({
           email: input.email,
           password: input.password,
           name: input.name,
@@ -238,9 +278,8 @@ export default function App() {
           budget: input.budget,
         });
       } else {
-        await login({ email: input.email, password: input.password });
+        await authLogin({ email: input.email, password: input.password });
       }
-      setTokenState(getToken());
       setAuthOpen(false);
       setPage("home");
     } catch (caught) {
@@ -250,10 +289,47 @@ export default function App() {
     }
   }
 
+  async function handleForgot(
+    email: string,
+  ): Promise<ForgotPasswordResponse> {
+    setAuthBusy(true);
+    setAuthError("");
+    try {
+      return await forgotPassword(email);
+    } catch (caught) {
+      setAuthError(
+        caught instanceof Error
+          ? caught.message
+          : "Password recovery is unavailable.",
+      );
+      throw caught;
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleReset(
+    token: string,
+    password: string,
+  ): Promise<{ message: string }> {
+    setAuthBusy(true);
+    setAuthError("");
+    try {
+      return await resetPassword(token, password);
+    } catch (caught) {
+      setAuthError(
+        caught instanceof Error
+          ? caught.message
+          : "Password reset failed.",
+      );
+      throw caught;
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
   function handleLogout(): void {
-    clearToken();
-    setTokenState(null);
-    setUser(null);
+    authLogout();
     setProfile(EMPTY_PROFILE);
     setCart(null);
     setOrders([]);
@@ -275,7 +351,7 @@ export default function App() {
   }
 
   async function handleAdd(dish: Dish): Promise<void> {
-    if (!token) {
+    if (authStatus !== "authenticated") {
       setAuthMode("register");
       setAuthOpen(true);
       return;
@@ -534,7 +610,7 @@ export default function App() {
         default_budget: profile.default_budget,
       });
       setProfile(saved);
-      setUser((current) => current ? { ...current, profile: saved } : current);
+      await retryAuth();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Profile update failed");
     } finally {
@@ -547,6 +623,7 @@ export default function App() {
       <Header
         page={page}
         user={user}
+        authStatus={authStatus}
         cartCount={cart?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0}
         onNavigate={requireAuth}
         onAuth={() => {
@@ -554,6 +631,7 @@ export default function App() {
           setAuthOpen(true);
         }}
         onLogout={handleLogout}
+        onRetry={() => void retryAuth()}
       />
 
       {error && <div className="global-error" role="alert">{error}</div>}
@@ -661,6 +739,9 @@ export default function App() {
           onMode={setAuthMode}
           onClose={() => setAuthOpen(false)}
           onSubmit={handleAuth}
+          onForgot={handleForgot}
+          onReset={handleReset}
+          initialResetToken={resetToken}
         />
       )}
 
@@ -683,17 +764,21 @@ export default function App() {
 function Header({
   page,
   user,
+  authStatus,
   cartCount,
   onNavigate,
   onAuth,
   onLogout,
+  onRetry,
 }: {
   page: Page;
   user: { id: string; email: string; profile: Profile } | null;
+  authStatus: AuthStatus;
   cartCount: number;
   onNavigate: (page: Page) => void;
   onAuth: () => void;
   onLogout: () => void;
+  onRetry: () => void;
 }) {
   const links: Array<[Page, string]> = [
     ["home", "Home"],
@@ -716,7 +801,11 @@ function Header({
         ))}
       </nav>
       <div className="account">
-        {user ? (
+        {authStatus === "checking" ? (
+          <span className="session-check">Checking session…</span>
+        ) : authStatus === "offline" ? (
+          <button className="text-button" onClick={onRetry}>Retry session</button>
+        ) : user ? (
           <>
             <button onClick={() => onNavigate("profile")}>
               {user.profile.name || user.email}
@@ -1129,13 +1218,16 @@ function AuthModal({
   onMode,
   onClose,
   onSubmit,
+  onForgot,
+  onReset,
+  initialResetToken,
 }: {
   mode: AuthMode;
   busy: boolean;
   error: string;
   onMode: (mode: AuthMode) => void;
   onClose: () => void;
-  onSubmit: (mode: AuthMode, input: {
+  onSubmit: (mode: "login" | "register", input: {
     email: string;
     password: string;
     name: string;
@@ -1144,52 +1236,214 @@ function AuthModal({
     city: string;
     budget: number;
   }) => void;
+  onForgot: (email: string) => Promise<ForgotPasswordResponse>;
+  onReset: (token: string, password: string) => Promise<{ message: string }>;
+  initialResetToken: string;
 }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [name, setName] = useState("");
   const [diet, setDiet] = useState<Diet>("veg");
   const [allergens, setAllergens] = useState("");
   const [city, setCity] = useState("Bengaluru");
   const [budget, setBudget] = useState(500);
+  const [resetToken, setResetToken] = useState(initialResetToken);
+  const [formError, setFormError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    setResetToken(initialResetToken);
+  }, [initialResetToken]);
+
+  async function handleSubmit(
+    event: FormEvent<HTMLFormElement>,
+  ): Promise<void> {
+    event.preventDefault();
+    setFormError("");
+    setNotice("");
+
+    if (mode === "forgot") {
+      try {
+        const response = await onForgot(email);
+        setNotice(response.message);
+        if (response.dev_reset_token) {
+          setResetToken(response.dev_reset_token);
+          setNotice(
+            `${response.message} Development reset token: ${response.dev_reset_token}`,
+          );
+        }
+      } catch {
+        // The parent exposes the backend error.
+      }
+      return;
+    }
+
+    if (mode === "reset") {
+      if (password !== confirmPassword) {
+        setFormError("Passwords do not match.");
+        return;
+      }
+      try {
+        const response = await onReset(resetToken, password);
+        setNotice(response.message);
+        onMode("login");
+      } catch {
+        // The parent exposes the backend error.
+      }
+      return;
+    }
+
+    if (mode === "register" && password !== confirmPassword) {
+      setFormError("Passwords do not match.");
+      return;
+    }
+    onSubmit(mode, {
+      email,
+      password,
+      name,
+      diet,
+      allergens: allergens
+        .split(",")
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean),
+      city,
+      budget,
+    });
+  }
+
+  const title =
+    mode === "login"
+      ? "Welcome back"
+      : mode === "register"
+        ? "Create your account"
+        : mode === "forgot"
+          ? "Reset your password"
+          : "Choose a new password";
 
   return (
     <div className="modal-backdrop" role="presentation">
       <section className="modal" role="dialog" aria-modal="true">
         <button className="modal-close" onClick={onClose}>×</button>
         <p className="eyebrow">TWIGGY GENIE ACCOUNT</p>
-        <h2>{mode === "login" ? "Welcome back" : "Create your account"}</h2>
+        <h2>{title}</h2>
         {error && <p className="error">{error}</p>}
-        <form onSubmit={(event) => {
-          event.preventDefault();
-          onSubmit(mode, {
-            email,
-            password,
-            name,
-            diet,
-            allergens: allergens.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean),
-            city,
-            budget,
-          });
-        }}>
-          {mode === "register" && <label>Name<input required value={name} onChange={(event) => setName(event.target.value)} /></label>}
-          <label>Email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-          <label>Password<input required type="password" minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+        {formError && <p className="error">{formError}</p>}
+        {notice && <p className="notice">{notice}</p>}
+        <form onSubmit={(event) => void handleSubmit(event)}>
+          {mode === "register" && (
+            <label>Name<input required value={name} onChange={(event) => setName(event.target.value)} /></label>
+          )}
+          {(mode === "login" || mode === "register" || mode === "forgot") && (
+            <label>Email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+          )}
+          {(mode === "login" || mode === "register") && (
+            <PasswordField
+              label="Password"
+              value={password}
+              onChange={setPassword}
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
+            />
+          )}
           {mode === "register" && (
             <>
+              <PasswordField
+                label="Confirm password"
+                value={confirmPassword}
+                onChange={setConfirmPassword}
+                autoComplete="new-password"
+              />
               <label>Diet<select value={diet} onChange={(event) => setDiet(event.target.value as Diet)}><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">Non-vegetarian</option></select></label>
               <label>Allergens<input value={allergens} onChange={(event) => setAllergens(event.target.value)} placeholder="peanut, dairy" /></label>
               <label>City<select value={city} onChange={(event) => setCity(event.target.value)}>{CITIES.map((item) => <option key={item}>{item}</option>)}</select></label>
               <label>Default budget<input type="number" min={0} value={budget} onChange={(event) => setBudget(Number(event.target.value))} /></label>
             </>
           )}
-          <button className="primary" disabled={busy}>{busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}</button>
+          {mode === "reset" && (
+            <>
+              <label>Reset token<input required value={resetToken} onChange={(event) => setResetToken(event.target.value)} /></label>
+              <PasswordField
+                label="New password"
+                value={password}
+                onChange={setPassword}
+                autoComplete="new-password"
+              />
+              <PasswordField
+                label="Confirm new password"
+                value={confirmPassword}
+                onChange={setConfirmPassword}
+                autoComplete="new-password"
+              />
+            </>
+          )}
+          <button className="primary" disabled={busy}>
+            {busy
+              ? "Please wait…"
+              : mode === "login"
+                ? "Sign in"
+                : mode === "register"
+                  ? "Create account"
+                  : mode === "forgot"
+                    ? "Send recovery instructions"
+                    : "Update password"}
+          </button>
         </form>
-        <button className="text-button" onClick={() => onMode(mode === "login" ? "register" : "login")}>
-          {mode === "login" ? "New here? Create an account" : "Already registered? Sign in"}
-        </button>
+        {mode === "forgot" && resetToken && (
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => onMode("reset")}
+          >
+            Continue with development reset token
+          </button>
+        )}
+        {mode === "login" && (
+          <div className="auth-links">
+            <button type="button" className="text-button" onClick={() => onMode("register")}>New here? Create an account</button>
+            <button type="button" className="text-button" onClick={() => onMode("forgot")}>Forgot password?</button>
+          </div>
+        )}
+        {(mode === "register" || mode === "forgot" || mode === "reset") && (
+          <button type="button" className="text-button" onClick={() => onMode("login")}>Back to sign in</button>
+        )}
       </section>
     </div>
+  );
+}
+
+function PasswordField({
+  label,
+  value,
+  onChange,
+  autoComplete,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  autoComplete: string;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <label>
+      {label}
+      <span className="password-field">
+        <input
+          required
+          type={visible ? "text" : "password"}
+          minLength={8}
+          value={value}
+          autoComplete={autoComplete}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        <button
+          type="button"
+          aria-label={visible ? "Hide password" : "Show password"}
+          onClick={() => setVisible((current) => !current)}
+        >
+          {visible ? "Hide" : "Show"}
+        </button>
+      </span>
+    </label>
   );
 }
 

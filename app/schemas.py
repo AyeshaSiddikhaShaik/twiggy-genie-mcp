@@ -1,7 +1,18 @@
 from datetime import datetime
+import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def validate_email(value: str) -> str:
+    normalized = value.strip().lower()
+    if EMAIL_PATTERN.fullmatch(normalized) is None:
+        raise ValueError("Invalid email address")
+    return normalized
 
 
 class RestaurantResponse(BaseModel):
@@ -123,9 +134,33 @@ class RegisterRequest(BaseModel):
     city: str = Field(min_length=1)
     budget: float = Field(default=500, ge=0)
 
+    @field_validator("email")
+    @classmethod
+    def email_must_be_valid(cls, value: str) -> str:
+        return validate_email(value)
+
 
 class LoginRequest(BaseModel):
     email: str = Field(min_length=3)
+    password: str = Field(min_length=8)
+
+    @field_validator("email")
+    @classmethod
+    def email_must_be_valid(cls, value: str) -> str:
+        return validate_email(value)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(min_length=3)
+
+    @field_validator("email")
+    @classmethod
+    def email_must_be_valid(cls, value: str) -> str:
+        return validate_email(value)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=1)
     password: str = Field(min_length=8)
 
 
