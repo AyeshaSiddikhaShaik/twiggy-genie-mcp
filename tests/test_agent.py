@@ -312,6 +312,43 @@ def test_add_second_dish_from_previous_results(
     assert added.json()["proposed_order"]["items"][0]["dish_id"] == dish_ids[1]
 
 
+def test_alternatives_are_shown_without_silent_cart_replacement(
+    client: TestClient,
+) -> None:
+    session_id = "agent-alternatives-phase3"
+    request = {
+        "session_id": session_id,
+        "profile": {
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "default_budget": 500,
+        },
+        "user_lat": 12.9716,
+        "user_lng": 77.5946,
+        "delivery_address": "Test address",
+        "confirmed": False,
+    }
+    client.delete(f"/cart/{session_id}")
+    added = client.post(
+        "/agent/turn",
+        json={**request, "message": "add D0001 to cart"},
+    )
+    assert added.json()["action"] == "answer"
+    before = client.get(f"/cart/{session_id}").json()
+
+    alternatives = client.post(
+        "/agent/turn",
+        json={**request, "message": "find a cheaper similar vegetarian alternative"},
+    )
+    assert alternatives.status_code == 200
+    assert alternatives.json()["action"] == "answer"
+    assert alternatives.json()["restaurant_cards"]
+    assert "Nothing in your cart has changed" in alternatives.json()["assistant_message"]
+    after = client.get(f"/cart/{session_id}").json()
+    assert after == before
+
+
 def test_smart_discovery_supports_categories_and_dish_names(
     client: TestClient,
 ) -> None:

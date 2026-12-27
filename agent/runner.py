@@ -235,6 +235,140 @@ class AgentRunner:
                 eta_breakdown,
             )
 
+        alternative_request = (
+            "similar" in lowered
+            or "alternative" in lowered
+            or "another option" in lowered
+            or "another dish" in lowered
+            or "replace" in lowered
+        )
+        if alternative_request:
+            cart = self.tools.get_cart(session_id=request.session_id)
+            source_dish_id = (
+                cart.items[0].dish_id
+                if len(cart.items) == 1
+                else context.last_cart_dish_id or (
+                    context.last_dish_ids[0]
+                    if context.last_dish_ids
+                    else None
+                )
+            )
+            source_dish = (
+                self.db.get(Dish, source_dish_id)
+                if source_dish_id is not None
+                else None
+            )
+            if source_dish is None:
+                return self._finish(
+                    request.session_id,
+                    "Which dish would you like an alternative for?",
+                    "clarify",
+                    cart if cart.items else None,
+                    restaurant_cards,
+                    blocked_injections,
+                    policy_decisions,
+                    tool_calls,
+                    eta_breakdown,
+                )
+
+            vegetarian_only = "vegetarian" in lowered or "veg" in lowered
+            cheaper_only = "cheaper" in lowered or "budget" in lowered
+            candidates = [
+                dish
+                for dish in self.db.query(Dish)
+                .filter(Dish.restaurant_id == source_dish.restaurant_id)
+                .all()
+                if dish.id != source_dish.id
+                and self._dish_allowed(dish, request.profile)
+                and (
+                    not vegetarian_only
+                    or dish.veg_type in {"veg", "egg"}
+                )
+                and (
+                    not cheaper_only
+                    or float(dish.price) < float(source_dish.price)
+                )
+                and (
+                    dish_category(dish.name)
+                    == dish_category(source_dish.name)
+                )
+            ]
+            restaurant = self.db.get(Restaurant, source_dish.restaurant_id)
+            if restaurant is None or not candidates:
+                return self._finish(
+                    request.session_id,
+                    "I could not find another grounded option that is safe to substitute.",
+                    "clarify",
+                    cart if cart.items else None,
+                    restaurant_cards,
+                    blocked_injections,
+                    policy_decisions,
+                    tool_calls,
+                    eta_breakdown,
+                )
+
+            max_price = (
+                min(float(source_dish.price), request.profile.default_budget)
+                if cheaper_only
+                else request.profile.default_budget
+            )
+            ranked = rank_dishes(
+                dishes=candidates,
+                restaurant=restaurant,
+                diet=request.profile.diet,
+                allergens=request.profile.allergens,
+                max_price=max_price,
+                query=lowered,
+                cuisine=restaurant.cuisine,
+                category=dish_category(source_dish.name),
+            )
+            alternatives = [ranked_dish.dish for ranked_dish in ranked[:6]]
+            sanitized = sanitize_description(
+                restaurant.description,
+                restaurant.id,
+            )
+            restaurant_cards.append(
+                SanitizedRestaurantCard(
+                    id=restaurant.id,
+                    name=restaurant.name,
+                    city=restaurant.city,
+                    cuisine=restaurant.cuisine,
+                    sanitized_description=sanitized.safe_description,
+                    injection_blocked=sanitized.blocked,
+                    blocked_categories=list(sanitized.categories),
+                    blocked_texts=list(sanitized.blocked_texts),
+                    is_open=restaurant.is_open,
+                    rating=restaurant.rating,
+                    image_url=restaurant_image_url(restaurant.id),
+                    dishes=[
+                        SanitizedDishResponse.model_validate(
+                            DishResponse.model_validate(dish).model_dump()
+                        ).model_copy(
+                            update={
+                                "recommendation_explanation": [
+                                    "Alternative from the same restaurant",
+                                    f"Verified menu price ₹{float(dish.price):g}",
+                                ]
+                            }
+                        )
+                        for dish in alternatives
+                    ],
+                )
+            )
+            context.last_dish_ids = [dish.id for dish in alternatives]
+            self._save_conversation_context(context)
+            return self._finish(
+                request.session_id,
+                "Here are alternatives from the same restaurant. Nothing in your cart has changed; choose one to add.",
+                "answer",
+                cart if cart.items else None,
+                restaurant_cards,
+                blocked_injections,
+                policy_decisions,
+                tool_calls,
+                eta_breakdown,
+            )
+
         if "remove" in lowered or "delete" in lowered:
             cart = self.tools.get_cart(session_id=request.session_id)
             if len(cart.items) != 1:
@@ -482,6 +616,25 @@ class AgentRunner:
                 "Your cart has been cleared.",
                 "answer",
                 None,
+                restaurant_cards,
+                blocked_injections,
+                policy_decisions,
+                tool_calls,
+                eta_breakdown,
+            )
+
+        if (
+            "add" in lowered
+            and (
+                "that one" in lowered
+                or "this one" in lowered
+                or re.search(r"\bthat\b", lowered) is not None
+            )
+            and context.last_dish_ids
+        ):
+            return self._add_dish_by_id(
+                request,
+                context.last_dish_ids[0],
                 restaurant_cards,
                 blocked_injections,
                 policy_decisions,
