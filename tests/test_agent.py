@@ -312,6 +312,40 @@ def test_add_second_dish_from_previous_results(
     assert added.json()["proposed_order"]["items"][0]["dish_id"] == dish_ids[1]
 
 
+def test_multi_turn_dish_comparison_uses_verified_previous_results(
+    client: TestClient,
+) -> None:
+    session_id = "agent-comparison-phase4"
+    request = {
+        "session_id": session_id,
+        "profile": {
+            "diet": "veg",
+            "allergens": [],
+            "city": "Mumbai",
+            "default_budget": 500,
+        },
+        "user_lat": 19.076,
+        "user_lng": 72.8777,
+        "delivery_address": "Test address",
+        "confirmed": False,
+    }
+    search = client.post(
+        "/agent/turn",
+        json={**request, "message": "show vegetarian dosa"},
+    )
+    assert search.status_code == 200
+    assert search.json()["restaurant_cards"]
+
+    comparison = client.post(
+        "/agent/turn",
+        json={**request, "message": "which one is cheaper"},
+    )
+    assert comparison.status_code == 200
+    assert comparison.json()["action"] == "answer"
+    assert "cheapest" in comparison.json()["assistant_message"]
+    assert "₹" in comparison.json()["assistant_message"]
+
+
 def test_alternatives_are_shown_without_silent_cart_replacement(
     client: TestClient,
 ) -> None:

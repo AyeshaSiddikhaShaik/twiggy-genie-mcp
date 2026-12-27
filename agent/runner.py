@@ -235,6 +235,92 @@ class AgentRunner:
                 eta_breakdown,
             )
 
+        comparison_request = (
+            "which one" in lowered
+            or "compare" in lowered
+            or "cheaper" in lowered
+        )
+        if (
+            comparison_request
+            and context.last_dish_ids
+            and "alternative" not in lowered
+            and "similar" not in lowered
+            and "another" not in lowered
+        ):
+            comparison_dishes = [
+                dish
+                for dish_id in context.last_dish_ids
+                if (dish := self.db.get(Dish, dish_id)) is not None
+            ]
+            if comparison_dishes:
+                by_price = sorted(
+                    comparison_dishes,
+                    key=lambda dish: (float(dish.price), dish.id),
+                )
+                by_spice = sorted(
+                    comparison_dishes,
+                    key=lambda dish: (-dish.spice_level, float(dish.price)),
+                )
+                cheapest = by_price[0]
+                spiciest = by_spice[0]
+                if "cheaper" in lowered or "which one" in lowered:
+                    message = (
+                        f"{cheapest.name} is the cheapest in the previous "
+                        f"options at ₹{float(cheapest.price):g}. "
+                        f"{spiciest.name} has the highest listed spice level "
+                        f"({spiciest.spice_level}/5)."
+                    )
+                else:
+                    details = ", ".join(
+                        f"{dish.name}: ₹{float(dish.price):g}, "
+                        f"spice {dish.spice_level}/5"
+                        for dish in by_price[:5]
+                    )
+                    message = f"Comparison: {details}."
+                return self._finish(
+                    request.session_id,
+                    message,
+                    "answer",
+                    None,
+                    restaurant_cards,
+                    blocked_injections,
+                    policy_decisions,
+                    tool_calls,
+                    eta_breakdown,
+                )
+
+        if (
+            "restaurant" in lowered
+            and ("compare" in lowered or "which" in lowered)
+            and context.last_restaurant_ids
+        ):
+            restaurants = [
+                restaurant
+                for restaurant_id in context.last_restaurant_ids
+                if (restaurant := self.db.get(Restaurant, restaurant_id))
+                is not None
+            ]
+            if restaurants:
+                details = ", ".join(
+                    f"{restaurant.name}: {restaurant.cuisine}, "
+                    f"rating {restaurant.rating:g}/5"
+                    for restaurant in sorted(
+                        restaurants,
+                        key=lambda item: (-item.rating, item.id),
+                    )[:5]
+                )
+                return self._finish(
+                    request.session_id,
+                    f"Restaurant comparison: {details}.",
+                    "answer",
+                    None,
+                    restaurant_cards,
+                    blocked_injections,
+                    policy_decisions,
+                    tool_calls,
+                    eta_breakdown,
+                )
+
         alternative_request = (
             "similar" in lowered
             or "alternative" in lowered
