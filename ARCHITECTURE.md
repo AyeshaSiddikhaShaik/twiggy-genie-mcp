@@ -190,6 +190,14 @@ seconds and can also advance/cancel through authenticated routes.
 - Voice is browser-dependent and is an optional enhancement.
 - Group ordering and weather recommendations are intentionally omitted.
 
+## Production integration
+
+- Vercel serves the React/Vite application from `apps/web`.
+- Production builds use `https://twiggy-genie-mcp-sbks.onrender.com` unless
+  `VITE_API_BASE` is explicitly set.
+- FastAPI CORS permits `https://twiggy-genie-mcp-nu.vercel.app` by default.
+- Render serves the FastAPI application and `/restaurant-assets/` static route.
+
 ## Menu and image contract
 
 The 51 files in `restaurant-assets/` are served unchanged. Restaurant images

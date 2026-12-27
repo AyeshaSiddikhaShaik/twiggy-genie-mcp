@@ -232,3 +232,17 @@ def test_asset_helpers_cover_variants_without_fuzzy_mapping() -> None:
     assert dish_image_url("Completely Unrelated Dish") is None
     assert dish_category("Mysore Masala Dosa") == "South Indian"
     assert dish_category("Veg Manchurian (Combo)") == "Combos"
+
+
+def test_production_vercel_origin_is_allowed(client: TestClient) -> None:
+    response = client.options(
+        "/api/auth/me",
+        headers={
+            "Origin": "https://twiggy-genie-mcp-nu.vercel.app",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == (
+        "https://twiggy-genie-mcp-nu.vercel.app"
+    )

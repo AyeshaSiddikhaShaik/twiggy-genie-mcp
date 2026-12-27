@@ -231,7 +231,7 @@ Current exact evaluation artifact:
 - Expectation failures: 0
 - Constraint violations: all 0
 - Average tool calls/case: 11.166666666666666
-- Average latency: 13.488510414996805 ms
+- Average latency: 16.6611 ms
 - Estimated cost: $0.0
 
 The evaluation script is deterministic and local. It does not use an external
@@ -255,3 +255,16 @@ frontend from a static host, and set `VITE_API_BASE` for the deployed backend.
 The example is in `apps/web/.env.example`. The
 current CORS configuration allows local Vite origins only unless
 `CORS_ORIGINS` is configured.
+
+Production URLs:
+
+- Frontend: `https://twiggy-genie-mcp-nu.vercel.app/`
+- Backend: `https://twiggy-genie-mcp-sbks.onrender.com`
+
+For Vercel production builds, `VITE_API_BASE` may be set explicitly to the
+Render URL. If it is unset, the frontend uses the Render URL in production
+and `http://localhost:8000` in local development.
+
+The backend CORS allowlist permits the exact Vercel origin by default. Deploy
+with `CORS_ORIGINS` containing both local origins and the exact production
+Vercel origin when environment-specific configuration is used.

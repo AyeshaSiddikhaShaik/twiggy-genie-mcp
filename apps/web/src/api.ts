@@ -11,7 +11,10 @@ import type {
 } from "./types";
 
 const API_BASE =
-  import.meta.env.VITE_API_BASE ?? "http://localhost:8000";
+  import.meta.env.VITE_API_BASE ??
+  (import.meta.env.PROD
+    ? "https://twiggy-genie-mcp-sbks.onrender.com"
+    : "http://localhost:8000");
 const TOKEN_KEY = "twiggy_access_token";
 
 export class ApiError extends Error {
