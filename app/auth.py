@@ -106,6 +106,7 @@ def create_eval_token(db: Session, request: EvalTokenRequest) -> str:
     db.add(
         UserProfile(
             user_id=user.id,
+            name="Evaluation User",
             diet=request.diet,
             allergens=request.allergens,
             city=request.city,
@@ -135,6 +136,7 @@ def register(db: Session, request: RegisterRequest) -> str:
     db.add(
         UserProfile(
             user_id=user.id,
+            name=request.name.strip(),
             diet=request.diet,
             allergens=request.allergens,
             city=request.city,

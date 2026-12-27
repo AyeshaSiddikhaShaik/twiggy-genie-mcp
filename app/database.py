@@ -30,6 +30,17 @@ def ensure_schema() -> None:
         return
 
     with engine.begin() as connection:
+        profile_columns = {
+            str(row[1])
+            for row in connection.exec_driver_sql(
+                "PRAGMA table_info(user_profiles)"
+            )
+        }
+        if "name" not in profile_columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE user_profiles ADD COLUMN name VARCHAR NOT NULL DEFAULT ''"
+            )
+
         for table in ("cart_items", "orders"):
             columns = {
                 str(row[1])

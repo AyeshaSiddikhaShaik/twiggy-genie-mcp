@@ -100,6 +100,7 @@ class AgentProfile(BaseModel):
     diet: Literal["veg", "jain", "eggetarian", "nonveg"] = "veg"
     allergens: list[str] = Field(default_factory=list)
     city: str = Field(min_length=1)
+    default_budget: float = Field(default=500, ge=0)
 
 
 class EvalTokenRequest(BaseModel):
@@ -116,6 +117,7 @@ class TokenResponse(BaseModel):
 class RegisterRequest(BaseModel):
     email: str = Field(min_length=3)
     password: str = Field(min_length=8)
+    name: str = Field(default="", max_length=100)
     diet: Literal["veg", "jain", "eggetarian", "nonveg"] = "veg"
     allergens: list[str] = Field(default_factory=list)
     city: str = Field(min_length=1)
@@ -128,7 +130,9 @@ class LoginRequest(BaseModel):
 
 
 class ProfileUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=100)
     address: str | None = None
+    city: str | None = Field(default=None, min_length=1)
     diet: Literal["veg", "jain", "eggetarian", "nonveg"] | None = None
     allergens: list[str] | None = None
     default_budget: float | None = Field(default=None, ge=0)
@@ -138,6 +142,7 @@ class ProfileUpdateRequest(BaseModel):
 class UserProfileResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    name: str
     diet: Literal["veg", "jain", "eggetarian", "nonveg"]
     allergens: list[str]
     city: str
@@ -198,3 +203,23 @@ class AgentTurnResponse(BaseModel):
     proposed_order: CartResponse | OrderResponse | None
     audit_log: AuditLog
     restaurant_cards: list[SanitizedRestaurantCard]
+
+
+class UserCartAddRequest(BaseModel):
+    dish_id: str = Field(min_length=1)
+    quantity: int = Field(default=1, ge=1)
+
+
+class UserCartUpdateRequest(BaseModel):
+    quantity: int = Field(ge=1)
+
+
+class OrderPreviewRequest(BaseModel):
+    delivery_address: str = Field(min_length=1)
+    user_lat: float = Field(ge=-90, le=90)
+    user_lng: float = Field(ge=-180, le=180)
+
+
+class UserOrderPlaceRequest(BaseModel):
+    confirmation_id: str = Field(min_length=1)
+    confirmed: bool = False

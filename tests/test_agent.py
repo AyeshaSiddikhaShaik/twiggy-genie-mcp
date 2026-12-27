@@ -234,3 +234,51 @@ def test_multi_turn_quantity_update_and_less_spicy_swap(
     assert swapped.status_code == 200
     assert swapped.json()["action"] == "answer"
     assert swapped.json()["proposed_order"]["items"][0]["dish_id"] != "D0001"
+
+
+def test_natural_language_budget_spice_and_hinglish_quantity(
+    client: TestClient,
+) -> None:
+    request = {
+        "session_id": "agent-natural-language",
+        "profile": {
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "default_budget": 500,
+        },
+        "user_lat": 12.9716,
+        "user_lng": 77.5946,
+        "delivery_address": "Test address",
+        "confirmed": False,
+    }
+    search = client.post(
+        "/agent/turn",
+        json={
+            **request,
+            "message": "Kuch spicy veg under 300 suggest karo",
+        },
+    )
+    assert search.status_code == 200
+    assert search.json()["action"] == "answer"
+    assert search.json()["restaurant_cards"]
+    assert all(
+        dish["price"] <= 300 and dish["spice_level"] >= 4
+        for card in search.json()["restaurant_cards"]
+        for dish in card["dishes"]
+    )
+
+    client.delete("/cart/agent-natural-language")
+    client.post(
+        "/agent/turn",
+        json={**request, "message": "add D0001 to cart"},
+    )
+    quantity = client.post(
+        "/agent/turn",
+        json={
+            **request,
+            "message": "isko do quantity kar do",
+        },
+    )
+    assert quantity.status_code == 200
+    assert quantity.json()["proposed_order"]["items"][0]["quantity"] == 2

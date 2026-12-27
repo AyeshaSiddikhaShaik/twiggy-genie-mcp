@@ -410,3 +410,151 @@ def test_order_lifecycle_advances_to_delivered(client: TestClient) -> None:
         "OUT_FOR_DELIVERY",
         "DELIVERED",
     ]
+
+
+def test_authenticated_customer_api_cart_preview_and_history(
+    client: TestClient,
+) -> None:
+    token = eval_token(client)
+    headers = auth_headers(token)
+    updated = client.put(
+        "/api/profile",
+        headers=headers,
+        json={
+            "name": "Customer One",
+            "city": "Bengaluru",
+            "address": "Customer address",
+            "default_budget": 750,
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "Customer One"
+    assert updated.json()["city"] == "Bengaluru"
+
+    added = client.post(
+        "/api/cart/items",
+        headers=headers,
+        json={"dish_id": "D0001", "quantity": 1},
+    )
+    assert added.status_code == 200
+    assert added.json()["items"][0]["dish_id"] == "D0001"
+
+    preview = client.post(
+        "/api/orders/preview",
+        headers=headers,
+        json={
+            "delivery_address": "Customer address",
+            "user_lat": 12.9716,
+            "user_lng": 77.5946,
+        },
+    )
+    assert preview.status_code == 200
+    assert preview.json()["confirmation_id"]
+
+    placed = client.post(
+        "/api/orders/place",
+        headers=headers,
+        json={
+            "confirmation_id": preview.json()["confirmation_id"],
+            "confirmed": False,
+        },
+    )
+    assert placed.status_code == 200
+    assert placed.json()["status"] == "PLACED"
+
+    history = client.get("/api/orders", headers=headers)
+    assert history.status_code == 200
+    assert history.json()[0]["id"] == placed.json()["order_id"]
+
+
+def test_authenticated_agent_cart_is_user_isolated(client: TestClient) -> None:
+    token_a = eval_token(client)
+    token_b = eval_token(client)
+    request = {
+        "session_id": "shared-agent-session",
+        "message": "add D0001 to cart",
+        "profile": {
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+        },
+        "user_lat": 12.9716,
+        "user_lng": 77.5946,
+        "delivery_address": "Test",
+        "confirmed": False,
+    }
+    added = client.post(
+        "/agent/turn",
+        headers=auth_headers(token_a),
+        json=request,
+    )
+    assert added.status_code == 200
+    assert added.json()["action"] == "answer"
+
+    legacy_cart = client.get("/cart/shared-agent-session")
+    assert legacy_cart.status_code == 200
+    assert legacy_cart.json()["items"] == []
+
+    cart_b = client.get("/api/cart", headers=auth_headers(token_b))
+    assert cart_b.status_code == 200
+    assert cart_b.json()["items"] == []
+
+
+def test_authenticated_agent_uses_server_profile_not_client_claims(
+    client: TestClient,
+) -> None:
+    token = eval_token(client)
+    response = client.post(
+        "/agent/turn",
+        headers=auth_headers(token),
+        json={
+            "session_id": "profile-override",
+            "message": "show restaurants",
+            "profile": {
+                "diet": "nonveg",
+                "allergens": [],
+                "city": "Pune",
+            },
+            "user_lat": 12.9716,
+            "user_lng": 77.5946,
+            "delivery_address": "Client address",
+            "confirmed": False,
+        },
+    )
+    assert response.status_code == 200
+    cards = response.json()["restaurant_cards"]
+    assert cards
+    assert all(card["city"] == "Bengaluru" for card in cards)
+    assert all(
+        dish["veg_type"] == "veg"
+        for card in cards
+        for dish in card["dishes"]
+    )
+
+
+def test_authenticated_agent_stream_emits_real_audit_events(
+    client: TestClient,
+) -> None:
+    token = eval_token(client)
+    response = client.post(
+        "/agent/turn/stream",
+        headers=auth_headers(token),
+        json={
+            "session_id": "stream-session",
+            "message": "show restaurants",
+            "profile": {
+                "diet": "veg",
+                "allergens": [],
+                "city": "Bengaluru",
+            },
+            "user_lat": 12.9716,
+            "user_lng": 77.5946,
+            "delivery_address": "Test",
+            "confirmed": False,
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert '"type": "status"' in response.text
+    assert '"type": "tool"' in response.text
+    assert '"type": "done"' in response.text

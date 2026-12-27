@@ -1,57 +1,125 @@
 # Twiggy Genie MCP
 
-Judge-ready Phase 5 build for India AI Open Round 2, AI Engineer - Build.
+Twiggy Genie is a full-stack AI food-ordering platform for India AI Open Round 2,
+AI Engineer — Build. It combines a customer-facing React ordering experience,
+a deterministic Genie agent, a bearer-authenticated MCP server, and a
+SQLite-backed commerce API.
+
+## What a customer can do
+
+- Register, sign in, restore a session and log out.
+- Configure name, delivery address, city, diet, allergens and default budget.
+- Browse the supplied restaurant dataset, search, filter and open a menu.
+- Add dishes to a user-specific cart, change quantities and remove items.
+- Preview an order, review the actual total and explicitly confirm placement.
+- Track a backend-owned order through `PLACED -> ACCEPTED -> PREPARING ->
+  `OUT_FOR_DELIVERY -> DELIVERED`, with cancellation where permitted.
+- View order history and the genuine latest order as "your usual".
+- Ask Genie in natural language or common Hinglish, including quantity edits,
+  safer substitutions and budget/spice constraints.
+- Use browser voice input and spoken responses when the browser supports them.
+
+The web UI uses real backend operations. It does not fabricate restaurant,
+dish, cart, order or evaluation data.
 
 ## Architecture
 
 ```text
-React + Vite + TypeScript UI
+React/Vite customer UI
         |
-        | POST /agent/turn, GET /eval/summary
-        v
-FastAPI + Pydantic API + Streamable HTTP MCP
+        +-> authenticated /api/* customer routes
+        +-> POST /agent/turn/stream (SSE)
+        +-> POST /agent/turn
         |
         v
-AgentRunner -> PolicyEngine -> CommerceTools -> SQLAlchemy
-                     |
-                     v
-              Sanitizer + seeded JSON data
+FastAPI + Pydantic
+        |
+        +-> AgentRunner -> PolicyEngine -> CommerceTools
+        +-> /mcp -> bearer auth -> JSON-RPC MCP tools
+        +-> SQLAlchemy -> SQLite
+        |
+        v
+seeded restaurants.json / dishes.json
 ```
 
-- `apps/web` provides the interactive three-panel workspace, persona switcher, guardrail demos, payload diff, ETA visualization, confirmation gate, trace drawer, and live M6 scorecard.
-- `app/main.py` exposes the commerce API and `GET /eval/summary`.
-- `agent/runner.py` orchestrates deterministic policy checks and commerce tool calls.
-- `agent/policy.py` owns deny/clarify/allow decisions.
-- `agent/sanitizer.py` removes known prompt-injection payloads and retains exact blocked text for a read-only UI diff.
-- `app/database.py` and the seeded JSON data provide the local commerce catalog.
+The web assistant and MCP server use the same `CommerceTools`/MCP business
+logic. Authenticated agent requests resolve the server-side profile, not
+client-supplied diet/city claims.
+
+## Local setup
+
+```powershell
+cd E:\twiggy-genie-mcp
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+npm install
+```
+
+The backend creates and seeds `twiggy.db` on startup. To explicitly seed:
+
+```powershell
+python -m app.seed
+```
+
+Start the API:
+
+```powershell
+python -m uvicorn app.main:app --reload --port 8000
+```
+
+Start the frontend:
+
+```powershell
+npm run dev --workspace=@twiggy/web
+```
+
+The frontend expects `http://localhost:8000`. No secret is required for local
+development.
+
+## Authentication and customer APIs
+
+- `POST /api/auth/register` — create user/profile and return a bearer token.
+- `POST /api/auth/login` — verify credentials and return a bearer token.
+- `GET /api/auth/me` — restore current user/profile.
+- `PUT /api/profile` — update name, address, city, diet, allergens and budget.
+- `GET /api/cart`, `POST /api/cart/items`, `PATCH /api/cart/items/{dish_id}`,
+  `DELETE /api/cart/items/{dish_id}`, `DELETE /api/cart`.
+- `POST /api/orders/preview`, `POST /api/orders/place`.
+- `GET /api/orders`, `GET /api/orders/{order_id}`,
+  `POST /api/orders/{order_id}/advance`,
+  `POST /api/orders/{order_id}/cancel`.
+- `GET /api/preferences/usual`.
+
+The browser stores only the bearer token in local storage and sends it in the
+`Authorization` header. Passwords are salted PBKDF2 hashes; only a SHA-256 hash
+of a bearer token is stored in the database.
+
+Legacy session routes remain available for backward compatibility. Their cart
+and order rows are isolated with `user_id IS NULL`, so they cannot read or
+mutate authenticated customer rows.
 
 ## Remote MCP server
 
-The Streamable HTTP endpoint is `POST /mcp` (and `GET /mcp` for server metadata).
-Every request requires `Authorization: Bearer <token>`. Missing or invalid tokens
-return HTTP 401.
+Endpoint: `POST /mcp`
+Server metadata: `GET /mcp`
+Authentication: `Authorization: Bearer <token>`
 
-Create a fresh evaluation user/profile and bearer token:
+Create a fresh evaluation user/profile and token:
 
 ```powershell
-curl.exe -X POST http://localhost:8000/api/eval/token `
-  -H "Content-Type: application/json" `
-  -d '{\"diet\":\"veg\",\"allergens\":[\"peanut\"],\"city\":\"Bengaluru\",\"budget\":500}'
+$body = @{
+  diet = "veg"
+  allergens = @("peanut")
+  city = "Bengaluru"
+  budget = 500
+} | ConvertTo-Json -Compress
+
+Invoke-RestMethod -Uri "http://localhost:8000/api/eval/token" `
+  -Method Post -ContentType "application/json" -Body $body
 ```
 
-The response is `{"token":"..."}`. Use that exact token in MCP client headers:
-
-```json
-{
-  "headers": {
-    "Authorization": "Bearer <token>"
-  },
-  "url": "http://localhost:8000/mcp"
-}
-```
-
-Claude Desktop, Cursor, MCP Inspector, and other Streamable HTTP clients can use
-the URL above. The server advertises the following eight tools:
+The eight tools are:
 
 1. `search_restaurants`
 2. `get_menu`
@@ -62,117 +130,89 @@ the URL above. The server advertises the following eight tools:
 7. `track_order`
 8. `cancel_order`
 
-`preview_order` persists an expiring cart snapshot and returns a
-`confirmation_id`. `place_order` accepts that ID only once, only for the
-authenticated user, and only before expiry. The current cart snapshot and
-total must match the preview. Orders above ₹2,000 additionally require
-`confirmed: true` in the `place_order` call.
+`preview_order` persists a five-minute cart snapshot and confirmation ID.
+`place_order` rejects missing, invalid, expired, reused, wrong-user or
+cart-mismatched IDs. Orders above ₹2,000 require `confirmed: true`.
 
-## Safety invariants
+### Verified official MCP client
 
-- Closed restaurants cannot accept cart additions or orders.
-- A cart is restricted to one restaurant.
-- Restaurant city must match the profile city.
-- Diet and allergen constraints are enforced before menu cards are returned.
-- Orders require explicit `confirmed=True`.
-- Prompt-injection text is sanitized before catalog data reaches the UI.
-- Exact blocked payload text is rendered only as escaped, untrusted data and is never executed.
-- Ambiguous requests are clarified instead of guessed.
-
-## Exact verified results
-
-The following commands and outputs were verified in this workspace.
-
-### M6 intent evaluation
+The official Python MCP SDK client was used to initialize the endpoint,
+discover tools and execute `search_restaurants`.
 
 ```powershell
-python scripts/eval_intents.py
+python scripts/verify_mcp_client.py --url http://localhost:8000/mcp --token <token>
 ```
+
+Observed output:
 
 ```text
-M6 eval: 48 cases executed, 1.0000 task success, 0 hard failures, 0 expectation failures
+Protocol: 2024-11-05
+Tools: 8
+Search call error: False
+Session ID: none
 ```
 
-The generated artifact reports 40 intents, 48 executed cases, task success
-1.0, 0 hard safety failures, 0 expectation failures, constraint violations all
-zero, 15.916666666666666 average tool calls/case, 22.23188543090752 ms average
-latency, estimated cost 0.0, 8 poison IDs observed, and no missing poison IDs.
+The current endpoint is compatible with the official SDK client. It does not
+currently advertise an MCP session ID; the client operates statelessly.
 
-### Python test suite
+## Safety and trust
+
+- Closed restaurants cannot accept cart additions or orders.
+- Carts are restricted to one restaurant.
+- Authenticated server-side diet, allergen, city and budget values are used.
+- Jain compatibility requires both vegetarian and Jain-friendly data.
+- Missing safety information is not confidently presented as safe.
+- Order placement requires a valid, unexpired, single-use confirmation ID.
+- Prompt-injection text is sanitized from restaurant descriptions.
+- The eight poison IDs R007, R023, R041, R058, R077, R096, R111 and R118
+  are covered by adversarial tests.
+- The UI exposes actual backend tool/policy activity; it does not claim
+  successful mutations before the backend confirms them.
+
+## Streaming and voice
+
+`POST /agent/turn/stream` is an authenticated SSE endpoint. It emits real
+status events, actual audit tool calls and chunked assistant text, then the
+full response. The frontend consumes this stream.
+
+Voice input uses browser `SpeechRecognition` when available. Spoken responses
+use browser `speechSynthesis`. Unsupported browsers receive a clear fallback;
+voice is never required for normal ordering.
+
+## Tests and evaluation
 
 ```powershell
 python -m pytest
-```
-
-```text
-35 passed, 1 warning
-```
-
-The warning is the existing FastAPI/Starlette `httpx` TestClient deprecation warning.
-
-### Web production build
-
-```powershell
+python scripts/eval_intents.py
 npm run build --workspace=@twiggy/web
 ```
 
-```text
-tsc --noEmit && vite build
-vite v6.4.6 building for production...
-✓ 30 modules transformed.
-dist/index.html                   0.43 kB │ gzip: 0.28 kB
-dist/assets/index-wIWW2Vzp.css   10.88 kB │ gzip: 3.17 kB
-dist/assets/index-i957yItm.js   240.72 kB │ gzip: 74.62 kB
-✓ built in 914ms
-```
+Current exact evaluation artifact:
 
-## Exact PowerShell quickstart
+- Intents present: 40
+- Cases executed: 48
+- Task success: 1.0000
+- Hard safety failures: 0
+- Expectation failures: 0
+- Constraint violations: all 0
+- Average tool calls/case: 11.166666666666666
+- Average latency: 17.76508750238766 ms
+- Estimated cost: $0.0
 
-Run from the repository root.
+The evaluation script is deterministic and local. It does not use an external
+LLM or fabricate cost.
 
-```powershell
-cd E:\twiggy-genie-mcp
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-```
+## Current limitations
 
-Start the API:
+- Voice support depends on browser speech APIs.
+- Group ordering and weather-based recommendations are not implemented.
+- The MCP endpoint is stateless and does not currently advertise a session ID.
+- The frontend does not use an external LLM; Genie is deterministic and
+  grounded in the supplied catalog and existing policy tools.
 
-```powershell
-python -m uvicorn app.main:app --reload --port 8000
-```
+## Deployment notes
 
-In a second PowerShell terminal, install and start the web workspace:
-
-```powershell
-cd E:\twiggy-genie-mcp
-npm install
-npm run dev --workspace=@twiggy/web
-```
-
-The web app runs on Vite's local URL and expects the API at `http://localhost:8000`.
-
----
-
-## Original project notes
-
-Twiggy Genie MCP is a full-stack TypeScript application for India AI Open Round 2. The current phase establishes the backend-first monorepo scaffold and foundational contracts.
-
-### Stack
-
-- TypeScript with strict type checking
-- npm workspaces
-- Express API
-- Zod shared schemas
-- Planned MCP tools and web client
-
-### Phase Checklist
-
-- [x] Phase 0: monorepo scaffold
-- [x] Phase 1: database and authentication
-- [x] Phase 2: commerce API
-- [x] Phase 3: MCP server and tool contracts
-- [x] Phase 4: confirmation and guardrail enforcement
-- [x] Phase 5: web application
-- [x] Phase 6: evaluation and threat-model validation
+The application is designed for a FastAPI backend and Vite frontend. For
+deployment, configure `DATABASE_URL` for a persistent database, serve the
+frontend from a static host, and set the backend URL in `apps/web/src/api.ts`.
+The current CORS configuration allows local Vite origins only.

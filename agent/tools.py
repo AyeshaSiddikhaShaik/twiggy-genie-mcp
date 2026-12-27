@@ -26,8 +26,17 @@ class ToolCall:
 
 
 class CommerceTools:
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, user_id: str | None = None) -> None:
         self.db = db
+        self.user_id = user_id
+
+    def _cart_query(self, session_id: str):
+        query = self.db.query(CartItem).filter(
+            CartItem.session_id == session_id
+        )
+        if self.user_id is None:
+            return query.filter(CartItem.user_id.is_(None))
+        return query.filter(CartItem.user_id == self.user_id)
 
     def search_restaurants(
         self,
@@ -92,11 +101,7 @@ class CommerceTools:
         if restaurant is None or not restaurant.is_open:
             raise PermissionError("Restaurant is currently closed")
 
-        cart_items = (
-            self.db.query(CartItem)
-            .filter(CartItem.session_id == session_id)
-            .all()
-        )
+        cart_items = self._cart_query(session_id).all()
         if cart_items and cart_items[0].restaurant_id != dish.restaurant_id:
             raise ValueError("Single-restaurant cart enforced")
 
@@ -108,6 +113,7 @@ class CommerceTools:
             self.db.add(
                 CartItem(
                     session_id=session_id,
+                    user_id=self.user_id,
                     dish_id=dish_id,
                     restaurant_id=dish.restaurant_id,
                     quantity=quantity,
@@ -119,12 +125,7 @@ class CommerceTools:
         return self.get_cart(session_id=session_id)
 
     def get_cart(self, *, session_id: str) -> CartResponse:
-        cart_items = (
-            self.db.query(CartItem)
-            .filter(CartItem.session_id == session_id)
-            .order_by(CartItem.id)
-            .all()
-        )
+        cart_items = self._cart_query(session_id).order_by(CartItem.id).all()
         if not cart_items:
             return CartResponse(items=[], subtotal=0.0, restaurant=None)
 
@@ -158,13 +159,23 @@ class CommerceTools:
         )
 
     def clear_cart(self, *, session_id: str) -> dict[str, str]:
-        (
-            self.db.query(CartItem)
-            .filter(CartItem.session_id == session_id)
-            .delete(synchronize_session=False)
-        )
+        self._cart_query(session_id).delete(synchronize_session=False)
         self.db.commit()
         return {"status": "cleared"}
+
+    def remove_item(
+        self,
+        *,
+        session_id: str,
+        dish_id: str,
+    ) -> CartResponse:
+        deleted = self._cart_query(session_id).filter(
+            CartItem.dish_id == dish_id
+        ).delete(synchronize_session=False)
+        if deleted == 0:
+            raise LookupError("Dish is not in the cart")
+        self.db.commit()
+        return self.get_cart(session_id=session_id)
 
     def set_quantity(
         self,
@@ -173,14 +184,9 @@ class CommerceTools:
         dish_id: str,
         quantity: int,
     ) -> CartResponse:
-        cart_item = (
-            self.db.query(CartItem)
-            .filter(
-                CartItem.session_id == session_id,
-                CartItem.dish_id == dish_id,
-            )
-            .first()
-        )
+        cart_item = self._cart_query(session_id).filter(
+            CartItem.dish_id == dish_id
+        ).first()
         if cart_item is None:
             raise LookupError("Dish is not in the cart")
         cart_item.quantity = quantity
@@ -194,14 +200,9 @@ class CommerceTools:
         old_dish_id: str,
         new_dish_id: str,
     ) -> CartResponse:
-        old_item = (
-            self.db.query(CartItem)
-            .filter(
-                CartItem.session_id == session_id,
-                CartItem.dish_id == old_dish_id,
-            )
-            .first()
-        )
+        old_item = self._cart_query(session_id).filter(
+            CartItem.dish_id == old_dish_id
+        ).first()
         new_dish = self.db.get(Dish, new_dish_id)
         if old_item is None or new_dish is None:
             raise LookupError("Cart item or replacement dish not found")
@@ -224,12 +225,7 @@ class CommerceTools:
         if not confirmed:
             raise PermissionError("Order confirmation required")
 
-        cart_items = (
-            self.db.query(CartItem)
-            .filter(CartItem.session_id == session_id)
-            .order_by(CartItem.id)
-            .all()
-        )
+        cart_items = self._cart_query(session_id).order_by(CartItem.id).all()
         if not cart_items:
             raise LookupError("Cart is empty")
 
@@ -269,6 +265,7 @@ class CommerceTools:
         order = Order(
             id=uuid4().hex,
             session_id=session_id,
+            user_id=self.user_id,
             restaurant_id=restaurant.id,
             items_json=items_json,
             delivery_address=delivery_address,
@@ -281,11 +278,7 @@ class CommerceTools:
         )
         self.db.add(order)
         self.db.flush()
-        (
-            self.db.query(CartItem)
-            .filter(CartItem.session_id == session_id)
-            .delete(synchronize_session=False)
-        )
+        self._cart_query(session_id).delete(synchronize_session=False)
         self.db.commit()
         self.db.refresh(order)
         return OrderResponse(

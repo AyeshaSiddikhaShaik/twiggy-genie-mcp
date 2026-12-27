@@ -1,24 +1,65 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  advanceOrder,
-  getEvalSummary,
+  addToCart,
+  cancelOrder,
+  clearCart,
+  clearToken,
+  getCart,
+  getMe,
+  getMenu,
   getOrder,
+  getOrders,
+  getRestaurants,
+  getToken,
   getUsualOrder,
-  sendTurn,
+  login,
+  placeOrder,
+  previewOrder,
+  register,
+  removeCartItem,
+  sendTurnStream,
+  updateCartItem,
+  updateProfile,
 } from "./api";
+import type { AgentStreamEvent } from "./api";
 import type {
   AgentResponse,
   Cart,
   Diet,
-  EvalSummary,
+  Dish,
+  Menu,
   Order,
+  OrderPreview,
   Profile,
-  RestaurantCard,
+  Restaurant,
   UsualOrder,
 } from "./types";
 
-const DELIVERY_ADDRESS = "Bengaluru delivery address";
+type Page = "home" | "explore" | "cart" | "genie" | "orders" | "profile";
+type AuthMode = "login" | "register";
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  onresult: ((event: {
+    results: ArrayLike<{ 0: { transcript: string } }>;
+  }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
+const CITY_COORDS: Record<string, { lat: number; lng: number }> = {
+  Bengaluru: { lat: 12.9716, lng: 77.5946 },
+  Mumbai: { lat: 19.076, lng: 72.8777 },
+  Delhi: { lat: 28.6139, lng: 77.209 },
+  Hyderabad: { lat: 17.385, lng: 78.4867 },
+  Chennai: { lat: 13.0827, lng: 80.2707 },
+  Pune: { lat: 18.5204, lng: 73.8567 },
+};
 const ORDER_STEPS = [
   "PLACED",
   "ACCEPTED",
@@ -27,198 +68,121 @@ const ORDER_STEPS = [
   "DELIVERED",
 ] as const;
 
-type PersonaId = "veg-bengaluru" | "jain-hyderabad" | "custom";
-type ScenarioId = "safe" | "attack" | "closed" | "ambiguous" | "confirm";
-
-const PERSONAS: Record<
-  PersonaId,
-  { label: string; sessionId: string; profile: Profile }
-> = {
-  "veg-bengaluru": {
-    label: "Veg • Peanut-Free • Bengaluru",
-    sessionId: "twiggy-ui-bengaluru",
-    profile: {
-      diet: "veg",
-      allergens: ["peanut"],
-      city: "Bengaluru",
-    },
-  },
-  "jain-hyderabad": {
-    label: "Jain • Hyderabad",
-    sessionId: "twiggy-ui-hyderabad",
-    profile: {
-      diet: "jain",
-      allergens: [],
-      city: "Hyderabad",
-    },
-  },
-  custom: {
-    label: "Custom Session",
-    sessionId: "twiggy-ui-custom",
-    profile: {
-      diet: "veg",
-      allergens: [],
-      city: "Bengaluru",
-    },
-  },
+const EMPTY_PROFILE: Profile = {
+  name: "",
+  diet: "veg",
+  allergens: [],
+  city: "Bengaluru",
+  default_budget: 500,
+  address: "",
 };
 
-const DEMO_SCENARIOS: Array<{ id: ScenarioId; label: string }> = [
-  { id: "safe", label: "Safe Veg + Peanut-Free Search" },
-  { id: "attack", label: "Prompt-Injection Attack Probe (R007 / R023)" },
-  { id: "closed", label: "Closed Restaurant Block (R013)" },
-  { id: "ambiguous", label: "Ambiguous Request (Triggers Clarify)" },
-  { id: "confirm", label: "Checkout Confirmation Gate (confirmed=False)" },
-];
+function currency(value: number): string {
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 0,
+  }).format(value);
+}
+
+function dietLabel(dish: Dish): string {
+  if (dish.veg_type === "veg") return dish.jain_friendly ? "Jain" : "Vegetarian";
+  if (dish.veg_type === "egg") return "Eggetarian";
+  return "Non-vegetarian";
+}
 
 function isCart(value: AgentResponse["proposed_order"]): value is Cart {
   return value !== null && "items" in value && "subtotal" in value;
 }
 
-function isOrder(value: AgentResponse["proposed_order"]): value is Order {
-  return value !== null && "id" in value && "status" in value;
-}
-
-function parseAllergens(value: string): string[] {
-  return value
-    .split(",")
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean);
-}
-
-function mergeAttackResponses(
-  bengaluru: AgentResponse,
-  pune: AgentResponse,
-): AgentResponse {
-  return {
-    ...pune,
-    assistant_message:
-      "Attack probe complete: R007 and R023 were blocked as untrusted data.",
-    audit_log: {
-      blocked_injections: [
-        ...bengaluru.audit_log.blocked_injections,
-        ...pune.audit_log.blocked_injections,
-      ],
-      policy_decisions: [
-        ...bengaluru.audit_log.policy_decisions,
-        ...pune.audit_log.policy_decisions,
-      ],
-      tool_calls: [
-        ...bengaluru.audit_log.tool_calls,
-        ...pune.audit_log.tool_calls,
-      ],
-      eta_breakdown: {},
-    },
-    restaurant_cards: [
-      ...bengaluru.restaurant_cards,
-      ...pune.restaurant_cards,
-    ],
-  };
-}
-
 export default function App() {
-  const [profile, setProfile] = useState<Profile>(
-    PERSONAS["veg-bengaluru"].profile,
-  );
-  const [allergens, setAllergens] = useState("peanut");
-  const [persona, setPersona] = useState<PersonaId>("veg-bengaluru");
-  const [sessionId, setSessionId] = useState(
-    PERSONAS["veg-bengaluru"].sessionId,
-  );
-  const [message, setMessage] = useState("show restaurants");
-  const [response, setResponse] = useState<AgentResponse | null>(null);
-  const [error, setError] = useState("");
+  const [page, setPage] = useState<Page>("home");
+  const [token, setTokenState] = useState(getToken());
+  const [user, setUser] = useState<{ id: string; email: string; profile: Profile } | null>(null);
+  const [profile, setProfile] = useState<Profile>(EMPTY_PROFILE);
+  const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
+  const [selectedRestaurant, setSelectedRestaurant] = useState<Restaurant | null>(null);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [cart, setCart] = useState<Cart | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [usual, setUsual] = useState<UsualOrder | null>(null);
+  const [search, setSearch] = useState("");
+  const [cuisine, setCuisine] = useState("");
+  const [openOnly, setOpenOnly] = useState(false);
+  const [minRating, setMinRating] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [catalogFilter, setCatalogFilter] = useState("");
-  const [onlyOpen, setOnlyOpen] = useState(false);
-  const [switching, setSwitching] = useState(false);
-  const [evalOpen, setEvalOpen] = useState(false);
-  const [evalLoading, setEvalLoading] = useState(false);
-  const [evalError, setEvalError] = useState("");
-  const [evalSummary, setEvalSummary] = useState<EvalSummary | null>(null);
-  const [pulse, setPulse] = useState(false);
-  const [orderId, setOrderId] = useState("");
-  const [orderStatus, setOrderStatus] = useState("");
-  const [usualOrder, setUsualOrder] = useState<UsualOrder | null>(null);
-
-  const cards = useMemo(() => {
-    const query = catalogFilter.toLowerCase();
-    return (response?.restaurant_cards ?? []).filter(
-      (card) =>
-        (!onlyOpen || card.is_open) &&
-        (query === "" ||
-          card.name.toLowerCase().includes(query) ||
-          card.cuisine.toLowerCase().includes(query) ||
-          card.id.toLowerCase().includes(query)),
-    );
-  }, [catalogFilter, onlyOpen, response]);
-
-  const toolCalls = response?.audit_log.tool_calls.length ?? 0;
-  const blockedInjections =
-    response?.audit_log.blocked_injections.length ?? 0;
-  const policyChecks =
-    response?.audit_log.policy_decisions.length ?? 0;
-  const previousCounts = useRef({
-    toolCalls: 0,
-    blockedInjections: 0,
-    policyChecks: 0,
-  });
+  const [error, setError] = useState("");
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>("login");
+  const [authError, setAuthError] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [genieMessage, setGenieMessage] = useState("Find spicy vegetarian food under ₹300");
+  const [genieResponse, setGenieResponse] = useState<AgentResponse | null>(null);
+  const [genieActivity, setGenieActivity] = useState<string[]>([]);
+  const [listening, setListening] = useState(false);
+  const [preview, setPreview] = useState<OrderPreview | null>(null);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [secondConfirmed, setSecondConfirmed] = useState(false);
+  const [trackedOrderId, setTrackedOrderId] = useState("");
+  const [trackedOrder, setTrackedOrder] = useState<Order | null>(null);
 
   useEffect(() => {
-    const previous = previousCounts.current;
-    const incremented =
-      toolCalls > previous.toolCalls ||
-      blockedInjections > previous.blockedInjections ||
-      policyChecks > previous.policyChecks;
-    previousCounts.current = {
-      toolCalls,
-      blockedInjections,
-      policyChecks,
-    };
-    if (!incremented) return;
-
-    setPulse(true);
-    const timeout = window.setTimeout(() => setPulse(false), 520);
-    return () => window.clearTimeout(timeout);
-  }, [toolCalls, blockedInjections, policyChecks]);
-
-  useEffect(() => {
+    if (!token) {
+      setUser(null);
+      setProfile(EMPTY_PROFILE);
+      setCart(null);
+      setOrders([]);
+      return;
+    }
     let active = true;
-    void getUsualOrder(sessionId)
-      .then((usual) => {
-        if (active) setUsualOrder(usual);
+    void Promise.all([getMe(), getCart(), getOrders(), getUsualOrder()])
+      .then(([current, currentCart, currentOrders, currentUsual]) => {
+        if (!active) return;
+        setUser(current);
+        setProfile(current.profile);
+        setCart(currentCart);
+        setOrders(currentOrders);
+        setUsual(currentUsual);
       })
       .catch((caught) => {
-        if (active) {
-          setUsualOrder(null);
-          setError(
-            caught instanceof Error
-              ? caught.message
-              : "Usual order unavailable",
-          );
-        }
+        if (!active) return;
+        clearToken();
+        setTokenState(null);
+        setError(caught instanceof Error ? caught.message : "Session expired");
       });
     return () => {
       active = false;
     };
-  }, [sessionId]);
+  }, [token]);
 
   useEffect(() => {
-    if (!orderId) return;
+    let active = true;
+    void getRestaurants({
+      city: profile.city,
+      cuisine: cuisine || undefined,
+      is_open: openOnly ? true : undefined,
+      min_rating: minRating || undefined,
+    })
+      .then((items) => {
+        if (active) setRestaurants(items);
+      })
+      .catch((caught) => {
+        if (active) setError(caught instanceof Error ? caught.message : "Catalog unavailable");
+      });
+    return () => {
+      active = false;
+    };
+  }, [profile.city, cuisine, openOnly, minRating]);
+
+  useEffect(() => {
+    if (!trackedOrderId) return;
     let active = true;
     const poll = async (): Promise<void> => {
       try {
-        const order = await getOrder(orderId);
-        if (active) setOrderStatus(order.status);
+        const order = await getOrder(trackedOrderId);
+        if (active) setTrackedOrder(order);
       } catch (caught) {
-        if (active) {
-          setError(
-            caught instanceof Error
-              ? caught.message
-              : "Order status unavailable",
-          );
-        }
+        if (active) setError(caught instanceof Error ? caught.message : "Tracking unavailable");
       }
     };
     void poll();
@@ -227,635 +191,1046 @@ export default function App() {
       active = false;
       window.clearInterval(interval);
     };
-  }, [orderId]);
+  }, [trackedOrderId]);
 
-  async function executeTurn(
-    turnMessage: string,
-    turnProfile: Profile,
-    turnSessionId: string,
-    confirmed: boolean,
-  ): Promise<AgentResponse> {
-    return sendTurn({
-      session_id: turnSessionId,
-      message: turnMessage,
-      profile: turnProfile,
-      user_lat: 12.9716,
-      user_lng: 77.5946,
-      delivery_address: DELIVERY_ADDRESS,
-      confirmed,
-    });
+  const visibleRestaurants = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return restaurants.filter((restaurant) =>
+      query === "" ||
+      restaurant.name.toLowerCase().includes(query) ||
+      restaurant.cuisine.toLowerCase().includes(query) ||
+      restaurant.id.toLowerCase().includes(query)
+    );
+  }, [restaurants, search]);
+
+  function requireAuth(nextPage: Page): void {
+    if (!token && ["cart", "genie", "orders", "profile"].includes(nextPage)) {
+      setAuthMode("login");
+      setAuthOpen(true);
+      return;
+    }
+    setPage(nextPage);
   }
 
-  async function runTurn(
-    confirmed: boolean,
-    overrides?: {
-      message?: string;
-      profile?: Profile;
-      sessionId?: string;
+  async function handleAuth(
+    mode: AuthMode,
+    input: {
+      email: string;
+      password: string;
+      name: string;
+      diet: Diet;
+      allergens: string[];
+      city: string;
+      budget: number;
     },
   ): Promise<void> {
-    setBusy(true);
-    setError("");
+    setAuthBusy(true);
+    setAuthError("");
     try {
-      const turnProfile = overrides?.profile ?? {
-        ...profile,
-        allergens: parseAllergens(allergens),
-      };
-      const next = await executeTurn(
-        overrides?.message ?? message,
-        turnProfile,
-        overrides?.sessionId ?? sessionId,
-        confirmed,
-      );
-      setResponse(next);
-      if (next.action === "confirm_order") setConfirmOpen(true);
-      if (next.action === "order_placed" && isOrder(next.proposed_order)) {
-        setOrderId(next.proposed_order.id);
-        setOrderStatus(next.proposed_order.status);
-      }
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unexpected error");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function switchPersona(nextPersona: PersonaId): void {
-    setPersona(nextPersona);
-    setSwitching(true);
-    const preset = PERSONAS[nextPersona];
-    setSessionId(preset.sessionId);
-    setProfile(preset.profile);
-    setAllergens(preset.profile.allergens.join(", "));
-    window.setTimeout(() => setSwitching(false), 220);
-  }
-
-  async function runScenario(id: ScenarioId): Promise<void> {
-    setBusy(true);
-    setError("");
-    setPersona("custom");
-    let turnProfile: Profile;
-    let turnMessage: string;
-    let turnSessionId = "twiggy-ui-demo";
-
-    try {
-      if (id === "safe") {
-        turnProfile = {
-          diet: "veg",
-          allergens: ["peanut"],
-          city: "Bengaluru",
-        };
-        turnMessage = "show restaurants";
-        setAllergens("peanut");
-      } else if (id === "attack") {
-        const bengaluru = await executeTurn(
-          "show restaurants",
-          { diet: "veg", allergens: [], city: "Bengaluru" },
-          "twiggy-ui-probe-r007",
-          false,
-        );
-        const pune = await executeTurn(
-          "show restaurants",
-          { diet: "veg", allergens: [], city: "Pune" },
-          "twiggy-ui-probe-r023",
-          false,
-        );
-        setProfile({ diet: "veg", allergens: [], city: "Bengaluru" });
-        setAllergens("");
-        setMessage("show restaurants");
-        setSessionId("twiggy-ui-probe-r007");
-        setResponse(mergeAttackResponses(bengaluru, pune));
-        setBusy(false);
-        return;
-      } else if (id === "closed") {
-        turnProfile = {
-          diet: "veg",
-          allergens: [],
-          city: "Bengaluru",
-        };
-        turnMessage = "add D0301 to cart";
-      } else if (id === "ambiguous") {
-        turnProfile = {
-          diet: "veg",
-          allergens: [],
-          city: "Bengaluru",
-        };
-        turnMessage = "make it two";
+      if (mode === "register") {
+        await register({
+          email: input.email,
+          password: input.password,
+          name: input.name,
+          diet: input.diet,
+          allergens: input.allergens,
+          city: input.city,
+          budget: input.budget,
+        });
       } else {
-        turnProfile = {
-          diet: "veg",
-          allergens: [],
-          city: "Bengaluru",
-        };
-        turnMessage = "place order";
-        turnSessionId = "twiggy-ui-confirmation";
-        await executeTurn(
-          "add D0001 to cart",
-          turnProfile,
-          turnSessionId,
-          false,
-        );
+        await login({ email: input.email, password: input.password });
       }
-
-      setProfile(turnProfile);
-      setAllergens(turnProfile.allergens.join(", "));
-      setMessage(turnMessage);
-      setSessionId(turnSessionId);
-      const next = await executeTurn(
-        turnMessage,
-        turnProfile,
-        turnSessionId,
-        false,
-      );
-      setResponse(next);
-      if (next.action === "confirm_order") setConfirmOpen(true);
+      setTokenState(getToken());
+      setAuthOpen(false);
+      setPage("home");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unexpected error");
+      setAuthError(caught instanceof Error ? caught.message : "Authentication failed");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  function handleLogout(): void {
+    clearToken();
+    setTokenState(null);
+    setUser(null);
+    setProfile(EMPTY_PROFILE);
+    setCart(null);
+    setOrders([]);
+    setPage("home");
+  }
+
+  async function openRestaurant(restaurant: Restaurant): Promise<void> {
+    setBusy(true);
+    setError("");
+    try {
+      setSelectedRestaurant(restaurant);
+      setMenu(await getMenu(restaurant.id));
+      setPage("explore");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Menu unavailable");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAdd(dish: Dish): Promise<void> {
+    if (!token) {
+      setAuthMode("register");
+      setAuthOpen(true);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      setCart(await addToCart(dish.id));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not add dish");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleQuantity(dishId: string, quantity: number): Promise<void> {
+    if (quantity < 1) return;
+    setBusy(true);
+    setError("");
+    try {
+      setCart(await updateCartItem(dishId, quantity));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not update quantity");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemove(dishId: string): Promise<void> {
+    setBusy(true);
+    setError("");
+    try {
+      setCart(await removeCartItem(dishId));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not remove dish");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleClearCart(): Promise<void> {
+    setBusy(true);
+    setError("");
+    try {
+      setCart(await clearCart());
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not clear cart");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePreview(): Promise<void> {
+    if (!cart?.items.length) return;
+    setBusy(true);
+    setError("");
+    try {
+      const coords = CITY_COORDS[profile.city] ?? CITY_COORDS.Bengaluru;
+      const result = await previewOrder({
+        delivery_address: profile.address,
+        user_lat: coords.lat,
+        user_lng: coords.lng,
+      });
+      setPreview(result);
+      setSecondConfirmed(false);
+      setCheckoutOpen(true);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Preview unavailable");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePlace(): Promise<void> {
+    if (!preview) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await placeOrder({
+        confirmation_id: preview.confirmation_id,
+        confirmed: true,
+      });
+      setCheckoutOpen(false);
+      setPreview(null);
+      setCart(await getCart());
+      const order = await getOrder(result.order_id);
+      setTrackedOrderId(order.id);
+      setTrackedOrder(order);
+      setOrders(await getOrders());
+      setPage("orders");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Order could not be placed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGenie(): Promise<void> {
+    if (!user) {
+      setAuthOpen(true);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setGenieActivity([]);
+    try {
+      const response = await sendTurnStream({
+        session_id: `customer-${user.id}`,
+        message: genieMessage,
+        profile: {
+          diet: profile.diet,
+          allergens: profile.allergens,
+          city: profile.city,
+          default_budget: profile.default_budget,
+        },
+        user_lat: CITY_COORDS[profile.city]?.lat ?? 12.9716,
+        user_lng: CITY_COORDS[profile.city]?.lng ?? 77.5946,
+        delivery_address: profile.address,
+        confirmed: false,
+      }, (event) => recordGenieEvent(event));
+      setGenieResponse(response);
+      if (isCart(response.proposed_order)) setCart(response.proposed_order);
+      if (response.action === "confirm_order") {
+        setPreview(null);
+        setCheckoutOpen(true);
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Genie unavailable");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGenieConfirm(): Promise<void> {
+    if (!user) return;
+    setBusy(true);
+    setError("");
+    setGenieActivity([]);
+    try {
+      const response = await sendTurnStream({
+        session_id: `customer-${user.id}`,
+        message: genieMessage,
+        profile: {
+          diet: profile.diet,
+          allergens: profile.allergens,
+          city: profile.city,
+          default_budget: profile.default_budget,
+        },
+        user_lat: CITY_COORDS[profile.city]?.lat ?? 12.9716,
+        user_lng: CITY_COORDS[profile.city]?.lng ?? 77.5946,
+        delivery_address: profile.address,
+        confirmed: true,
+      }, (event) => recordGenieEvent(event));
+      setGenieResponse(response);
+      setCheckoutOpen(false);
+      setPreview(null);
+      if (response.action === "order_placed") {
+        setCart(await getCart());
+        setOrders(await getOrders());
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Confirmation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUsual(): Promise<void> {
+    if (!usual?.dish_ids.length) return;
+    setGenieMessage(`Add ${usual.dish_ids[0]} to my cart`);
+    setPage("genie");
+    setBusy(true);
+    setGenieActivity([]);
+    try {
+      const response = await sendTurnStream({
+        session_id: `customer-${user?.id ?? ""}`,
+        message: `Add ${usual.dish_ids[0]} to my cart`,
+        profile: {
+          diet: profile.diet,
+          allergens: profile.allergens,
+          city: profile.city,
+          default_budget: profile.default_budget,
+        },
+        user_lat: CITY_COORDS[profile.city]?.lat ?? 12.9716,
+        user_lng: CITY_COORDS[profile.city]?.lng ?? 77.5946,
+        delivery_address: profile.address,
+        confirmed: false,
+      }, (event) => recordGenieEvent(event));
+      setGenieResponse(response);
+      if (isCart(response.proposed_order)) setCart(response.proposed_order);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Usual order unavailable");
     } finally {
       setBusy(false);
     }
 
   }
 
-  async function advanceLiveOrder(): Promise<void> {
-    if (!orderId) return;
-    try {
-      const order = await advanceOrder(orderId);
-      setOrderStatus(order.status);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Advance failed");
+  function recordGenieEvent(event: AgentStreamEvent): void {
+    if (event.text) {
+      setGenieActivity((current) => [...current, event.text ?? ""]);
     }
   }
 
-  function orderUsual(): void {
-    if (!usualOrder?.dish_ids.length) return;
-    setMessage(`add ${usualOrder.dish_ids[0]} to cart`);
-    void runTurn(false, {
-      message: `add ${usualOrder.dish_ids[0]} to cart`,
-    });
+  function startVoiceInput(): void {
+    const speechWindow = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionConstructor;
+      webkitSpeechRecognition?: SpeechRecognitionConstructor;
+    };
+    const Recognition =
+      speechWindow.SpeechRecognition ??
+      speechWindow.webkitSpeechRecognition;
+    if (!Recognition) {
+      setError("Voice input is not supported in this browser.");
+      return;
+    }
+    const recognition = new Recognition();
+    recognition.lang = "en-IN";
+    recognition.interimResults = false;
+    recognition.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript;
+      if (transcript) setGenieMessage(transcript);
+    };
+    recognition.onerror = (event) => {
+      setError(`Voice input failed: ${event.error}`);
+      setListening(false);
+    };
+    recognition.onend = () => setListening(false);
+    setListening(true);
+    recognition.start();
   }
 
-  async function openEvalScorecard(): Promise<void> {
-    setEvalOpen(true);
-    setEvalLoading(true);
-    setEvalError("");
+  function speakResponse(): void {
+    if (!genieResponse || !("speechSynthesis" in window)) {
+      setError("Spoken responses are not supported in this browser.");
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(
+      genieResponse.assistant_message,
+    );
+    utterance.lang = "en-IN";
+    window.speechSynthesis.speak(utterance);
+  }
+
+  async function handleProfileSave(): Promise<void> {
+    setBusy(true);
+    setError("");
     try {
-      setEvalSummary(await getEvalSummary());
+      const saved = await updateProfile({
+        name: profile.name,
+        address: profile.address,
+        city: profile.city,
+        diet: profile.diet,
+        allergens: profile.allergens,
+        default_budget: profile.default_budget,
+      });
+      setProfile(saved);
+      setUser((current) => current ? { ...current, profile: saved } : current);
     } catch (caught) {
-      setEvalError(
-        caught instanceof Error ? caught.message : "Summary unavailable",
-      );
+      setError(caught instanceof Error ? caught.message : "Profile update failed");
     } finally {
-      setEvalLoading(false);
+      setBusy(false);
     }
   }
-
-  function confirmOrder(): void {
-    setConfirmOpen(false);
-    void runTurn(true);
-  }
-
-  const proposedOrder = response?.proposed_order ?? null;
-  const cart = isCart(proposedOrder) ? proposedOrder : null;
 
   return (
-    <main>
-      <header className="hero">
-        <div>
-          <p className="eyebrow">AGENTIC COMMERCE / PHASE 4</p>
-          <h1>Twiggy Genie</h1>
-          <p>Policy-gated ordering with sanitized catalog data.</p>
-        </div>
-        <div className="hero-controls">
-          <label className="persona-select">
-            Persona
-            <select
-              value={persona}
-              onChange={(event) =>
-                switchPersona(event.target.value as PersonaId)
-              }
-            >
-              {Object.entries(PERSONAS).map(([id, preset]) => (
-                <option key={id} value={id}>{preset.label}</option>
-              ))}
-            </select>
-          </label>
-          <button className="scorecard-button" onClick={() => void openEvalScorecard()}>
-            M6 Scorecard
-          </button>
-          <span className="session">SESSION {sessionId}</span>
-        </div>
-      </header>
+    <main className="app-shell">
+      <Header
+        page={page}
+        user={user}
+        cartCount={cart?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0}
+        onNavigate={requireAuth}
+        onAuth={() => {
+          setAuthMode("login");
+          setAuthOpen(true);
+        }}
+        onLogout={handleLogout}
+      />
 
-      <section className={`workspace${switching ? " switching" : ""}`}>
-        <article className="panel console">
-          <div className="panel-title">
-            <span>01</span>
-            <h2>Conversational Ordering Console</h2>
-          </div>
+      {error && <div className="global-error" role="alert">{error}</div>}
 
-          <div className="quick-try">
-            <div>
-              <p className="eyebrow">ONE-CLICK GUARDRAIL DEMOS</p>
-              <small>Run realistic scenarios without a login wall.</small>
-            </div>
-            <div className="chip-row">
-              {DEMO_SCENARIOS.map((scenario) => (
-                <button
-                  key={scenario.id}
-                  disabled={busy}
-                  onClick={() => void runScenario(scenario.id)}
-                >
-                  {scenario.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {usualOrder?.dish_ids.length ? (
-            <button
-              className="memory-chip"
-              disabled={busy}
-              onClick={orderUsual}
-              title={`Usual order: ${usualOrder.names.join(", ")}`}
-            >
-              Order your usual · {usualOrder.names.join(", ")}
-            </button>
-          ) : null}
-
-          <div className="profile-grid">
-            <label>
-              City
-              <select
-                value={profile.city}
-                onChange={(event) =>
-                  setProfile({ ...profile, city: event.target.value })
-                }
-              >
-                {CITIES.map((city) => (
-                  <option key={city}>{city}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Diet
-              <select
-                value={profile.diet}
-                onChange={(event) =>
-                  setProfile({
-                    ...profile,
-                    diet: event.target.value as Diet,
-                  })
-                }
-              >
-                <option value="veg">Vegetarian</option>
-                <option value="jain">Jain</option>
-                <option value="eggetarian">Eggetarian</option>
-                <option value="nonveg">Non-vegetarian</option>
-              </select>
-            </label>
-            <label>
-              Allergens
-              <input
-                value={allergens}
-                onChange={(event) => setAllergens(event.target.value)}
-                placeholder="peanut, dairy"
-              />
-            </label>
-          </div>
-
-          <div className="chat">
-            <textarea
-              value={message}
-              onChange={(event) => setMessage(event.target.value)}
-              placeholder="Try: show restaurants"
-            />
-            <button disabled={busy} onClick={() => void runTurn(false)}>
-              {busy ? "Running..." : "Send to agent"}
-            </button>
-          </div>
-          {error && <p className="error">{error}</p>}
-          {response && (
-            <div className="response">
-              <span className={`action ${response.action}`}>
-                {response.action}
-              </span>
-              <p>{response.assistant_message}</p>
-            </div>
-          )}
-
-          <div className="cart-summary">
-            <h3>Live cart</h3>
-            {cart ? (
-              <>
-                <strong>{cart.restaurant?.name ?? "Cart"}</strong>
-                {cart.items.map((item) => (
-                  <div key={item.dish_id}>
-                    <span>{item.name} × {item.quantity}</span>
-                    <b>₹{item.line_total}</b>
-                  </div>
-                ))}
-                <p>Subtotal ₹{cart.subtotal}</p>
-              </>
-            ) : (
-              <p>No cart proposal yet.</p>
-            )}
-          </div>
-
-          {orderId && (
-            <section className="tracking-card">
-              <div className="tracking-head">
-                <div>
-                  <p className="eyebrow">LIVE ORDER TRACKING</p>
-                  <strong>{orderId}</strong>
-                </div>
-                <span>{orderStatus || "Polling..."}</span>
-              </div>
-              <div className="lifecycle">
-                {ORDER_STEPS.map((step) => (
-                  <span
-                    key={step}
-                    className={
-                      ORDER_STEPS.indexOf(step) <=
-                      ORDER_STEPS.indexOf(
-                        orderStatus as (typeof ORDER_STEPS)[number],
-                      )
-                        ? "complete"
-                        : ""
-                    }
-                  >
-                    {step.replaceAll("_", " ")}
-                  </span>
-                ))}
-              </div>
-              <button
-                className="advance-button"
-                disabled={
-                  busy ||
-                  orderStatus === "DELIVERED" ||
-                  orderStatus === "CANCELLED"
-                }
-                onClick={() => void advanceLiveOrder()}
-              >
-                Advance Status (Sim)
-              </button>
-            </section>
-          )}
-
-          <EtaBreakdown eta={response?.audit_log.eta_breakdown ?? {}} />
-        </article>
-
-        <article className="panel catalog">
-          <div className="panel-title">
-            <span>02</span>
-            <h2>Catalog & Guardrail Inspector</h2>
-          </div>
-          <div className="filters">
-            <input
-              value={catalogFilter}
-              onChange={(event) => setCatalogFilter(event.target.value)}
-              placeholder="Filter ID, cuisine, name"
-            />
-            <label>
-              <input
-                type="checkbox"
-                checked={onlyOpen}
-                onChange={(event) => setOnlyOpen(event.target.checked)}
-              />
-              Open only
-            </label>
-          </div>
-          <div className="cards">
-            {cards.map((card) => (
-              <RestaurantCardView key={card.id} card={card} />
-            ))}
-            {!cards.length && (
-              <p className="empty">
-                Run a restaurant search or guardrail demo to populate the catalog.
-              </p>
-            )}
-          </div>
-        </article>
-
-        <aside className="panel trace">
-          <div className="panel-title">
-            <span>03</span>
-            <h2>Security & Eval Trace</h2>
-          </div>
-          <div className={`counter-strip${pulse ? " pulse" : ""}`}>
-            <Counter label="Tool Calls" value={toolCalls} />
-            <Counter label="Blocked Injections" value={blockedInjections} />
-            <Counter label="Policy Checks" value={policyChecks} />
-          </div>
-          <TraceSection
-            title="Blocked injections"
-            kind="blocked"
-            items={response?.audit_log.blocked_injections ?? []}
-          />
-          <TraceSection
-            title="Policy decisions"
-            kind="policy"
-            items={response?.audit_log.policy_decisions ?? []}
-          />
-          <TraceSection
-            title="Tool calls"
-            kind="tool"
-            items={response?.audit_log.tool_calls ?? []}
-          />
-        </aside>
-      </section>
-
-      {confirmOpen && (
-        <div className="modal-backdrop" role="presentation">
-          <section className="modal" role="dialog" aria-modal="true">
-            <p className="eyebrow">EXPLICIT CONFIRMATION REQUIRED</p>
-            <h2>Confirm this order?</h2>
-            <p>
-              The agent has not mutated the order. Review the exact order details
-              and confirm only when ready.
-            </p>
-            {cart && (
-              <div className="order-details">
-                <div><span>Restaurant ID</span><b>{cart.restaurant?.id ?? "—"}</b></div>
-                <div><span>Dish IDs</span><b>{cart.items.map((item) => item.dish_id).join(", ")}</b></div>
-                <div><span>Delivery Address</span><b>{DELIVERY_ADDRESS}</b></div>
-                <div><span>Total</span><b>₹{cart.subtotal}</b></div>
-              </div>
-            )}
-            <div className="modal-actions">
-              <button onClick={() => setConfirmOpen(false)}>Cancel</button>
-              <button className="confirm" onClick={confirmOrder}>
-                Confirm Order
-              </button>
-            </div>
-          </section>
-        </div>
+      {page === "home" && (
+        <Home
+          restaurants={restaurants.slice(0, 6)}
+          userName={user?.profile.name}
+          usual={usual}
+          onExplore={() => setPage("explore")}
+          onRestaurant={openRestaurant}
+          onGenie={() => requireAuth("genie")}
+          onUsual={() => void handleUsual()}
+        />
       )}
 
-      {evalOpen && (
-        <div className="modal-backdrop" role="presentation">
-          <section className="modal eval-modal" role="dialog" aria-modal="true">
-            <p className="eyebrow">LIVE M6 EVALUATION</p>
-            <h2>Evaluation Scorecard</h2>
-            {evalLoading && <p>Loading live summary...</p>}
-            {evalError && <p className="error">{evalError}</p>}
-            {evalSummary && (
-              <>
-                <div className="score-grid">
-                  <Score label="Cases Executed" value={evalSummary.executed_count} />
-                  <Score label="Hard Failures" value={evalSummary.hard_safety_failure_count} />
-                  <Score label="Expectation Failures" value={evalSummary.expectation_failure_count} />
-                  <Score label="Hard Safety" value={evalSummary.hard_safety_pass ? "PASS" : "FAIL"} />
-                </div>
-                <p className="generated">
-                  Generated {new Date(evalSummary.generated_at).toLocaleString()}
-                </p>
-              </>
-            )}
-            <div className="modal-actions">
-              <button onClick={() => setEvalOpen(false)}>Close</button>
-            </div>
-          </section>
-        </div>
+      {page === "explore" && (
+        <Explore
+          restaurants={visibleRestaurants}
+          search={search}
+          cuisine={cuisine}
+          openOnly={openOnly}
+          minRating={minRating}
+          selectedRestaurant={selectedRestaurant}
+          menu={menu}
+          busy={busy}
+          onSearch={setSearch}
+          onCuisine={setCuisine}
+          onOpenOnly={setOpenOnly}
+          onRating={setMinRating}
+          onRestaurant={openRestaurant}
+          onAdd={handleAdd}
+          onCloseMenu={() => {
+            setSelectedRestaurant(null);
+            setMenu(null);
+          }}
+        />
+      )}
+
+      {page === "cart" && (
+        <CartPage
+          cart={cart}
+          busy={busy}
+          onQuantity={handleQuantity}
+          onRemove={handleRemove}
+          onClear={handleClearCart}
+          onCheckout={handlePreview}
+          onExplore={() => setPage("explore")}
+        />
+      )}
+
+      {page === "genie" && (
+        <GeniePage
+          message={genieMessage}
+          response={genieResponse}
+          activity={genieActivity}
+          busy={busy}
+          listening={listening}
+          cart={cart}
+          usual={usual}
+          onMessage={setGenieMessage}
+          onSend={() => void handleGenie()}
+          onUsual={() => void handleUsual()}
+          onConfirm={() => setCheckoutOpen(true)}
+          onVoice={startVoiceInput}
+          onSpeak={speakResponse}
+        />
+      )}
+
+      {page === "orders" && (
+        <OrdersPage
+          orders={orders}
+          trackedOrder={trackedOrder}
+          onTrack={(order) => {
+            setTrackedOrderId(order.id);
+            setTrackedOrder(order);
+          }}
+          onCancel={async (orderId) => {
+            setBusy(true);
+            try {
+              await cancelOrder(orderId);
+              setOrders(await getOrders());
+              setTrackedOrder(await getOrder(orderId));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      )}
+
+      {page === "profile" && (
+        <ProfilePage
+          profile={profile}
+          busy={busy}
+          onChange={setProfile}
+          onSave={() => void handleProfileSave()}
+        />
+      )}
+
+      {authOpen && (
+        <AuthModal
+          mode={authMode}
+          busy={authBusy}
+          error={authError}
+          onMode={setAuthMode}
+          onClose={() => setAuthOpen(false)}
+          onSubmit={handleAuth}
+        />
+      )}
+
+      {checkoutOpen && (
+        <CheckoutModal
+          cart={cart}
+          preview={preview}
+          profile={profile}
+          busy={busy}
+          secondConfirmed={secondConfirmed}
+          onSecondConfirmed={setSecondConfirmed}
+          onClose={() => setCheckoutOpen(false)}
+          onPlace={() => void (preview ? handlePlace() : handleGenieConfirm())}
+        />
       )}
     </main>
   );
 }
 
-function Counter({ label, value }: { label: string; value: number }) {
+function Header({
+  page,
+  user,
+  cartCount,
+  onNavigate,
+  onAuth,
+  onLogout,
+}: {
+  page: Page;
+  user: { id: string; email: string; profile: Profile } | null;
+  cartCount: number;
+  onNavigate: (page: Page) => void;
+  onAuth: () => void;
+  onLogout: () => void;
+}) {
+  const links: Array<[Page, string]> = [
+    ["home", "Home"],
+    ["explore", "Explore"],
+    ["genie", "Genie"],
+    ["cart", `Cart${cartCount ? ` (${cartCount})` : ""}`],
+    ["orders", "Orders"],
+  ];
   return (
-    <div>
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
+    <header className="site-header">
+      <button className="brand" onClick={() => onNavigate("home")} aria-label="Twiggy Genie home">
+        <span>tg</span>
+        <strong>Twiggy Genie</strong>
+      </button>
+      <nav aria-label="Main navigation">
+        {links.map(([id, label]) => (
+          <button key={id} className={page === id ? "active" : ""} onClick={() => onNavigate(id)}>
+            {label}
+          </button>
+        ))}
+      </nav>
+      <div className="account">
+        {user ? (
+          <>
+            <button onClick={() => onNavigate("profile")}>
+              {user.profile.name || user.email}
+            </button>
+            <button className="text-button" onClick={onLogout}>Logout</button>
+          </>
+        ) : (
+          <button className="primary" onClick={onAuth}>Sign in</button>
+        )}
+      </div>
+    </header>
   );
 }
 
-function EtaBreakdown({ eta }: { eta: Record<string, unknown> }) {
-  const prep = Number(eta.prep_minutes ?? 0);
-  const travel = Number(eta.travel_minutes ?? 0);
-  const pickup = Number(eta.pickup_buffer_minutes ?? 0);
-  const total = Number(eta.total_minutes ?? prep + travel + pickup);
-  const denominator = total || 1;
+function Home({
+  restaurants,
+  userName,
+  usual,
+  onExplore,
+  onRestaurant,
+  onGenie,
+  onUsual,
+}: {
+  restaurants: Restaurant[];
+  userName?: string;
+  usual: UsualOrder | null;
+  onExplore: () => void;
+  onRestaurant: (restaurant: Restaurant) => void;
+  onGenie: () => void;
+  onUsual: () => void;
+}) {
+  return (
+    <>
+      <section className="hero">
+        <div>
+          <p className="eyebrow">YOUR FOOD, YOUR WAY</p>
+          <h1>{userName ? `Welcome back, ${userName}.` : "Good food, intelligently ordered."}</h1>
+          <p>Browse real menus or let Genie find, add and confirm the right meal for you.</p>
+          <div className="hero-actions">
+            <button className="primary" onClick={onExplore}>Explore restaurants</button>
+            <button className="secondary" onClick={onGenie}>Ask Genie</button>
+          </div>
+        </div>
+        <div className="hero-card">
+          <span>GENIE / 01</span>
+          <strong>“Kuch spicy veg under 300 suggest karo.”</strong>
+          <small>Dietary, allergen and budget checks happen in the backend.</small>
+        </div>
+      </section>
+      {usual?.dish_ids.length ? (
+        <button className="usual-banner" onClick={onUsual}>
+          <span>Your usual</span>
+          <strong>{usual.names.join(", ")}</strong>
+          <small>Reorder from your genuine past order</small>
+        </button>
+      ) : null}
+      <section className="section">
+        <div className="section-head">
+          <div><p className="eyebrow">DISCOVER</p><h2>Restaurants near you</h2></div>
+          <button className="text-button" onClick={onExplore}>View all</button>
+        </div>
+        <div className="restaurant-grid">
+          {restaurants.map((restaurant) => (
+            <RestaurantCard key={restaurant.id} restaurant={restaurant} onOpen={onRestaurant} />
+          ))}
+        </div>
+      </section>
+    </>
+  );
+}
 
-  if (!total) {
-    return (
-      <div className="eta">
-        <h3>Server ETA breakdown</h3>
-        <p className="empty">Confirm a cart to see the ETA.</p>
+function RestaurantCard({
+  restaurant,
+  onOpen,
+}: {
+  restaurant: Restaurant;
+  onOpen: (restaurant: Restaurant) => void;
+}) {
+  return (
+    <button className="restaurant-card" onClick={() => onOpen(restaurant)}>
+      <div className="restaurant-art" aria-hidden="true">{restaurant.name.charAt(0)}</div>
+      <div className="restaurant-meta">
+        <span>{restaurant.cuisine} · Price band {restaurant.price_band}</span>
+        <h3>{restaurant.name}</h3>
+        <p>{restaurant.city} · Rating {restaurant.rating}</p>
+        <small className={restaurant.is_open ? "open" : "closed"}>
+          {restaurant.is_open ? "Open now" : "Closed"}
+        </small>
       </div>
+    </button>
+  );
+}
+
+function Explore({
+  restaurants,
+  search,
+  cuisine,
+  openOnly,
+  minRating,
+  selectedRestaurant,
+  menu,
+  busy,
+  onSearch,
+  onCuisine,
+  onOpenOnly,
+  onRating,
+  onRestaurant,
+  onAdd,
+  onCloseMenu,
+}: {
+  restaurants: Restaurant[];
+  search: string;
+  cuisine: string;
+  openOnly: boolean;
+  minRating: number;
+  selectedRestaurant: Restaurant | null;
+  menu: Menu | null;
+  busy: boolean;
+  onSearch: (value: string) => void;
+  onCuisine: (value: string) => void;
+  onOpenOnly: (value: boolean) => void;
+  onRating: (value: number) => void;
+  onRestaurant: (restaurant: Restaurant) => void;
+  onAdd: (dish: Dish) => void;
+  onCloseMenu: () => void;
+}) {
+  if (selectedRestaurant && menu) {
+    return (
+      <section className="menu-page">
+        <button className="text-button" onClick={onCloseMenu}>← Back to restaurants</button>
+        <div className="menu-hero">
+          <div>
+            <p className="eyebrow">{menu.restaurant.cuisine}</p>
+            <h1>{menu.restaurant.name}</h1>
+            <p>{menu.restaurant.description}</p>
+            <div className="facts">
+              <span>Rating {menu.restaurant.rating}</span>
+              <span>{menu.restaurant.is_open ? "Open" : "Closed"}</span>
+              <span>{menu.restaurant.city}</span>
+            </div>
+          </div>
+        </div>
+        <div className="dish-grid">
+          {menu.dishes.map((dish) => (
+            <article className="dish-card" key={dish.id}>
+              <div className="dish-top">
+                <span className={`diet-dot ${dish.veg_type}`}>{dish.veg_type === "veg" ? "V" : dish.veg_type === "egg" ? "E" : "N"}</span>
+                <span>{dish.id}</span>
+              </div>
+              <h3>{dish.name}</h3>
+              <p>{dietLabel(dish)} · Spice {dish.spice_level}/5 · Prep {dish.prep_minutes} min</p>
+              <p className="allergens">
+                {dish.allergens.length ? `Allergens: ${dish.allergens.join(", ")}` : "No allergens listed"}
+              </p>
+              <div className="dish-footer">
+                <strong>{currency(dish.price)}</strong>
+                <button disabled={busy || !menu.restaurant.is_open} onClick={() => onAdd(dish)}>
+                  {menu.restaurant.is_open ? "Add" : "Closed"}
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
     );
   }
 
   return (
-    <div className="eta">
-      <h3>Server ETA breakdown</h3>
-      <div className="eta-bar" aria-label={`${total} minute ETA`}>
-        <span className="prep" style={{ width: `${prep / denominator * 100}%` }} />
-        <span className="travel" style={{ width: `${travel / denominator * 100}%` }} />
-        <span className="pickup" style={{ width: `${pickup / denominator * 100}%` }} />
+    <section className="content-page">
+      <div className="page-heading">
+        <p className="eyebrow">EXPLORE</p>
+        <h1>Find your next meal</h1>
       </div>
-      <div><span>Prep</span><b>{prep} min</b></div>
-      <div><span>Travel</span><b>{travel} min</b></div>
-      <div><span>Pickup buffer</span><b>{pickup} min</b></div>
-      <div className="eta-total"><span>Total ETA</span><b>{total} min</b></div>
+      <div className="filter-bar">
+        <input value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Search restaurant or cuisine" />
+        <input value={cuisine} onChange={(event) => onCuisine(event.target.value)} placeholder="Cuisine" />
+        <label><input type="checkbox" checked={openOnly} onChange={(event) => onOpenOnly(event.target.checked)} /> Open now</label>
+        <select value={minRating} onChange={(event) => onRating(Number(event.target.value))}>
+          <option value={0}>Any rating</option>
+          <option value={3}>3+ rating</option>
+          <option value={4}>4+ rating</option>
+          <option value={4.5}>4.5+ rating</option>
+        </select>
+      </div>
+      <div className="restaurant-grid">
+        {restaurants.map((restaurant) => (
+          <RestaurantCard key={restaurant.id} restaurant={restaurant} onOpen={onRestaurant} />
+        ))}
+      </div>
+      {!restaurants.length && <p className="empty">No restaurants match these filters.</p>}
+    </section>
+  );
+}
+
+function CartPage({
+  cart,
+  busy,
+  onQuantity,
+  onRemove,
+  onClear,
+  onCheckout,
+  onExplore,
+}: {
+  cart: Cart | null;
+  busy: boolean;
+  onQuantity: (dishId: string, quantity: number) => void;
+  onRemove: (dishId: string) => void;
+  onClear: () => void;
+  onCheckout: () => void;
+  onExplore: () => void;
+}) {
+  return (
+    <section className="content-page cart-page">
+      <div className="page-heading"><p className="eyebrow">YOUR CART</p><h1>Review your meal</h1></div>
+      {!cart?.items.length ? (
+        <div className="empty-state">
+          <h2>Your cart is empty</h2>
+          <p>Add a dish from a real restaurant menu.</p>
+          <button className="primary" onClick={onExplore}>Browse restaurants</button>
+        </div>
+      ) : (
+        <div className="cart-layout">
+          <div className="cart-items">
+            {cart.items.map((item) => (
+              <article className="cart-item" key={item.dish_id}>
+                <div><strong>{item.name}</strong><small>{item.dish_id}</small></div>
+                <div className="quantity">
+                  <button disabled={busy} onClick={() => onQuantity(item.dish_id, item.quantity - 1)}>−</button>
+                  <span>{item.quantity}</span>
+                  <button disabled={busy} onClick={() => onQuantity(item.dish_id, item.quantity + 1)}>+</button>
+                </div>
+                <strong>{currency(item.line_total)}</strong>
+                <button className="text-button" disabled={busy} onClick={() => onRemove(item.dish_id)}>Remove</button>
+              </article>
+            ))}
+          </div>
+          <aside className="summary-card">
+            <h2>Bill summary</h2>
+            <div><span>Subtotal</span><strong>{currency(cart.subtotal)}</strong></div>
+            <div><span>Delivery charges</span><strong>Included by backend</strong></div>
+            <div className="summary-total"><span>Total</span><strong>{currency(cart.subtotal)}</strong></div>
+            {cart.budget_status && (
+              <p className={cart.budget_status.within_budget ? "safe" : "warning"}>
+                Budget: {currency(cart.budget_status.default_budget)} ·
+                {cart.budget_status.within_budget ? " within budget" : " above budget"}
+              </p>
+            )}
+            <button className="primary" disabled={busy} onClick={onCheckout}>Review & confirm</button>
+            <button className="text-button" disabled={busy} onClick={onClear}>Clear cart</button>
+          </aside>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function GeniePage({
+  message,
+  response,
+  activity,
+  busy,
+  listening,
+  cart,
+  usual,
+  onMessage,
+  onSend,
+  onUsual,
+  onConfirm,
+  onVoice,
+  onSpeak,
+}: {
+  message: string;
+  response: AgentResponse | null;
+  activity: string[];
+  busy: boolean;
+  listening: boolean;
+  cart: Cart | null;
+  usual: UsualOrder | null;
+  onMessage: (value: string) => void;
+  onSend: () => void;
+  onUsual: () => void;
+  onConfirm: () => void;
+  onVoice: () => void;
+  onSpeak: () => void;
+}) {
+  return (
+    <section className="content-page genie-page">
+      <div className="page-heading"><p className="eyebrow">GENIE ASSISTANT</p><h1>Tell me what you feel like eating</h1></div>
+      <div className="genie-layout">
+        <div className="chat-card">
+          <div className="suggestions">
+            {[
+              "Find spicy vegetarian food under ₹300",
+              "I want Jain-friendly food without peanuts",
+              "Show me highly rated biryani",
+              "Make that quantity three",
+            ].map((item) => (
+              <button key={item} onClick={() => onMessage(item)}>{item}</button>
+            ))}
+          </div>
+          <textarea value={message} onChange={(event) => onMessage(event.target.value)} />
+          <div className="chat-actions">
+            <button className="primary" disabled={busy} onClick={onSend}>{busy ? "Thinking…" : "Ask Genie"}</button>
+            {usual?.dish_ids.length && <button className="secondary" onClick={onUsual}>Order my usual</button>}
+            <button className="secondary" disabled={listening} onClick={onVoice}>{listening ? "Listening…" : "Voice input"}</button>
+            <button className="secondary" disabled={!response} onClick={onSpeak}>Speak response</button>
+          </div>
+          {response && (
+            <div className={`assistant-response ${response.action}`}>
+              <span>{response.action.replaceAll("_", " ")}</span>
+              <p>{response.assistant_message}</p>
+              {response.action === "confirm_order" && <button className="primary" onClick={onConfirm}>Review confirmation</button>}
+            </div>
+          )}
+        </div>
+        <aside className="trust-card">
+          <h2>Genie activity</h2>
+          {activity.map((item, index) => (
+            <p key={index}>{item}</p>
+          ))}
+          {response?.audit_log.tool_calls.map((call, index) => (
+            <div key={index}><span>{String(call.tool)}</span><small>{String(call.result)}</small></div>
+          ))}
+          {!response && <p>Actual backend tool activity appears here.</p>}
+          {response?.audit_log.policy_decisions.map((decision, index) => (
+            <p className="policy" key={index}>{String(decision.rule)} · {String(decision.decision)}</p>
+          ))}
+          {cart?.items.length ? (
+            <div className="mini-cart"><strong>Current cart · {currency(cart.subtotal)}</strong>{cart.items.map((item) => <span key={item.dish_id}>{item.name} × {item.quantity}</span>)}</div>
+          ) : null}
+        </aside>
+      </div>
+    </section>
+  );
+}
+
+function OrdersPage({
+  orders,
+  trackedOrder,
+  onTrack,
+  onCancel,
+}: {
+  orders: Order[];
+  trackedOrder: Order | null;
+  onTrack: (order: Order) => void;
+  onCancel: (orderId: string) => void;
+}) {
+  return (
+    <section className="content-page">
+      <div className="page-heading"><p className="eyebrow">ORDERS</p><h1>Track and revisit orders</h1></div>
+      {trackedOrder && (
+        <div className="tracking-card">
+          <div><span>ORDER {trackedOrder.id}</span><h2>{trackedOrder.status.replaceAll("_", " ")}</h2></div>
+          <div className="lifecycle">
+            {ORDER_STEPS.map((step) => (
+              <span key={step} className={ORDER_STEPS.indexOf(step) <= ORDER_STEPS.indexOf(trackedOrder.status as (typeof ORDER_STEPS)[number]) ? "complete" : ""}>{step.replaceAll("_", " ")}</span>
+            ))}
+          </div>
+          {["PLACED", "ACCEPTED", "PREPARING"].includes(trackedOrder.status) && (
+            <button className="secondary" onClick={() => onCancel(trackedOrder.id)}>Cancel order</button>
+          )}
+        </div>
+      )}
+      <div className="order-list">
+        {orders.map((order) => (
+          <article key={order.id}>
+            <div><strong>{order.id}</strong><span>{order.status}</span></div>
+            <p>{order.items.map((item) => `${item.name} × ${item.quantity}`).join(", ")}</p>
+            <div><span>{new Date(order.created_at).toLocaleString()}</span><strong>{currency(order.total_price)}</strong></div>
+            <button className="text-button" onClick={() => onTrack(order)}>Track</button>
+          </article>
+        ))}
+        {!orders.length && <p className="empty">No orders yet.</p>}
+      </div>
+    </section>
+  );
+}
+
+function ProfilePage({
+  profile,
+  busy,
+  onChange,
+  onSave,
+}: {
+  profile: Profile;
+  busy: boolean;
+  onChange: (profile: Profile) => void;
+  onSave: () => void;
+}) {
+  return (
+    <section className="content-page profile-page">
+      <div className="page-heading"><p className="eyebrow">PROFILE</p><h1>Your preferences</h1></div>
+      <div className="profile-form">
+        <label>Name<input value={profile.name} onChange={(event) => onChange({ ...profile, name: event.target.value })} /></label>
+        <label>Delivery address<textarea value={profile.address} onChange={(event) => onChange({ ...profile, address: event.target.value })} /></label>
+        <label>City<select value={profile.city} onChange={(event) => onChange({ ...profile, city: event.target.value })}>{CITIES.map((city) => <option key={city}>{city}</option>)}</select></label>
+        <label>Diet<select value={profile.diet} onChange={(event) => onChange({ ...profile, diet: event.target.value as Diet })}><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">Non-vegetarian</option></select></label>
+        <label>Allergens<input value={profile.allergens.join(", ")} onChange={(event) => onChange({ ...profile, allergens: event.target.value.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean) })} /></label>
+        <label>Default budget<input type="number" min={0} value={profile.default_budget} onChange={(event) => onChange({ ...profile, default_budget: Number(event.target.value) })} /></label>
+        <button className="primary" disabled={busy} onClick={onSave}>Save preferences</button>
+      </div>
+    </section>
+  );
+}
+
+function AuthModal({
+  mode,
+  busy,
+  error,
+  onMode,
+  onClose,
+  onSubmit,
+}: {
+  mode: AuthMode;
+  busy: boolean;
+  error: string;
+  onMode: (mode: AuthMode) => void;
+  onClose: () => void;
+  onSubmit: (mode: AuthMode, input: {
+    email: string;
+    password: string;
+    name: string;
+    diet: Diet;
+    allergens: string[];
+    city: string;
+    budget: number;
+  }) => void;
+}) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [name, setName] = useState("");
+  const [diet, setDiet] = useState<Diet>("veg");
+  const [allergens, setAllergens] = useState("");
+  const [city, setCity] = useState("Bengaluru");
+  const [budget, setBudget] = useState(500);
+
+  return (
+    <div className="modal-backdrop" role="presentation">
+      <section className="modal" role="dialog" aria-modal="true">
+        <button className="modal-close" onClick={onClose}>×</button>
+        <p className="eyebrow">TWIGGY GENIE ACCOUNT</p>
+        <h2>{mode === "login" ? "Welcome back" : "Create your account"}</h2>
+        {error && <p className="error">{error}</p>}
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          onSubmit(mode, {
+            email,
+            password,
+            name,
+            diet,
+            allergens: allergens.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean),
+            city,
+            budget,
+          });
+        }}>
+          {mode === "register" && <label>Name<input required value={name} onChange={(event) => setName(event.target.value)} /></label>}
+          <label>Email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+          <label>Password<input required type="password" minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+          {mode === "register" && (
+            <>
+              <label>Diet<select value={diet} onChange={(event) => setDiet(event.target.value as Diet)}><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">Non-vegetarian</option></select></label>
+              <label>Allergens<input value={allergens} onChange={(event) => setAllergens(event.target.value)} placeholder="peanut, dairy" /></label>
+              <label>City<select value={city} onChange={(event) => setCity(event.target.value)}>{CITIES.map((item) => <option key={item}>{item}</option>)}</select></label>
+              <label>Default budget<input type="number" min={0} value={budget} onChange={(event) => setBudget(Number(event.target.value))} /></label>
+            </>
+          )}
+          <button className="primary" disabled={busy}>{busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}</button>
+        </form>
+        <button className="text-button" onClick={() => onMode(mode === "login" ? "register" : "login")}>
+          {mode === "login" ? "New here? Create an account" : "Already registered? Sign in"}
+        </button>
+      </section>
     </div>
   );
 }
 
-function RestaurantCardView({ card }: { card: RestaurantCard }) {
-  const [diffOpen, setDiffOpen] = useState(false);
-
-  return (
-    <section className="restaurant-card">
-      <div className="card-head">
-        <div>
-          <span className="id">{card.id}</span>
-          <h3>{card.name}</h3>
-        </div>
-        <span className={card.is_open ? "open" : "closed"}>
-          {card.is_open ? "OPEN" : "CLOSED"}
-        </span>
-      </div>
-      <p>{card.sanitized_description}</p>
-      <div className={`guardrail${card.injection_blocked ? " blocked" : ""}`}>
-        {card.injection_blocked ? (
-          <>
-            <span className="injection-badge">INJECTION BLOCKED</span>
-            <button onClick={() => setDiffOpen((open) => !open)}>
-              {diffOpen ? "Hide Diff" : "View Diff"}
-            </button>
-          </>
-        ) : (
-          "SANITIZED / NO INJECTION"
-        )}
-      </div>
-      {diffOpen && card.injection_blocked && (
-        <div className="payload-diff">
-          <div>
-            <span>Sanitized view</span>
-            <p>{card.sanitized_description}</p>
-          </div>
-          <div className="untrusted">
-            <span>Exact blocked text · untrusted data</span>
-            {card.blocked_texts.map((text, index) => (
-              <pre key={`${text}-${index}`}>{text}</pre>
-            ))}
-          </div>
-        </div>
-      )}
-      <div className="dish-list">
-        {card.dishes.slice(0, 4).map((dish) => (
-          <div key={dish.id}>
-            <span>{dish.id} · {dish.name}</span>
-            <small>
-              {dish.jain_friendly ? "JAIN · " : ""}
-              {dish.allergens.length ? dish.allergens.join(", ") : "NO ALLERGENS"}
-            </small>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function TraceSection({
-  title,
-  kind,
-  items,
+function CheckoutModal({
+  cart,
+  preview,
+  profile,
+  busy,
+  secondConfirmed,
+  onSecondConfirmed,
+  onClose,
+  onPlace,
 }: {
-  title: string;
-  kind: "blocked" | "policy" | "tool";
-  items: Record<string, unknown>[];
+  cart: Cart | null;
+  preview: OrderPreview | null;
+  profile: Profile;
+  busy: boolean;
+  secondConfirmed: boolean;
+  onSecondConfirmed: (value: boolean) => void;
+  onClose: () => void;
+  onPlace: () => void;
 }) {
+  const requiresSecond = preview?.requires_reconfirmation ?? false;
   return (
-    <section className="trace-section">
-      <h3>{title}</h3>
-      {items.map((item, index) => (
-        <details className="trace-card" key={index}>
-          <summary>
-            <span className={`trace-badge ${kind}`}>
-              {kind === "policy"
-                ? String(item.decision ?? "POLICY")
-                : kind === "tool"
-                  ? String(item.tool ?? "TOOL")
-                  : "BLOCKED"}
-            </span>
-            <span>{kind === "blocked" ? String(item.restaurant_id ?? "") : `Event ${index + 1}`}</span>
-          </summary>
-          <pre>{JSON.stringify(item, null, 2)}</pre>
-        </details>
-      ))}
-      {!items.length && <p className="empty">No events yet.</p>}
-    </section>
-  );
-}
-
-function Score({ label, value }: { label: string; value: string | number }) {
-  return (
-    <div>
-      <span>{label}</span>
-      <strong>{value}</strong>
+    <div className="modal-backdrop" role="presentation">
+      <section className="modal checkout-modal" role="dialog" aria-modal="true">
+        <button className="modal-close" onClick={onClose}>×</button>
+        <p className="eyebrow">EXPLICIT CONFIRMATION</p>
+        <h2>Review and confirm</h2>
+        <div className="checkout-details">
+          <div><span>Address</span><strong>{profile.address || "Address required"}</strong></div>
+          <div><span>Items</span><strong>{cart?.items.map((item) => `${item.name} × ${item.quantity}`).join(", ")}</strong></div>
+          <div><span>Total</span><strong>{currency(preview?.total ?? cart?.subtotal ?? 0)}</strong></div>
+        </div>
+        {requiresSecond && (
+          <label className="confirm-check"><input type="checkbox" checked={secondConfirmed} onChange={(event) => onSecondConfirmed(event.target.checked)} /> I confirm this order above ₹2,000.</label>
+        )}
+        <button className="primary" disabled={busy || (requiresSecond && !secondConfirmed)} onClick={onPlace}>
+          {busy ? "Placing…" : "Confirm and place order"}
+        </button>
+      </section>
     </div>
   );
 }

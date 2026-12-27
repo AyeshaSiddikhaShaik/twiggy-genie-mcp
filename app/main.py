@@ -1,20 +1,23 @@
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 import json
+import os
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from agent.runner import get_audit, run_turn
 from app.auth import authenticate, create_eval_token, login, register
 from app.database import Base, engine, ensure_schema, get_db
-from app.mcp import handle_mcp
+from app.mcp import McpToolError, execute_tool, handle_mcp
 from app.models import CartItem, Dish, Order, Restaurant, User, UserProfile
 from app.schemas import (
+    AgentProfile,
     AgentTurnRequest,
     AgentTurnResponse,
     AuthMeResponse,
@@ -33,7 +36,11 @@ from app.schemas import (
     RegisterRequest,
     RestaurantResponse,
     TokenResponse,
+    UserCartAddRequest,
+    UserCartUpdateRequest,
+    UserOrderPlaceRequest,
     UserProfileResponse,
+    OrderPreviewRequest,
 )
 from app.seed import seed_database
 from app.utils import calculate_eta_minutes
@@ -50,7 +57,14 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Twiggy Commerce API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://localhost:5173"],
+    allow_origins=[
+        origin.strip()
+        for origin in os.getenv(
+            "CORS_ORIGINS",
+            "http://localhost:3000,http://localhost:5173",
+        ).split(",")
+        if origin.strip()
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -115,6 +129,10 @@ def update_profile(
         )
     if request.address is not None:
         profile.address = request.address
+    if request.name is not None:
+        profile.name = request.name.strip()
+    if request.city is not None:
+        profile.city = request.city
     if request.diet is not None:
         profile.diet = request.diet
     if request.allergens is not None:
@@ -159,6 +177,42 @@ def _profile_response(profile: UserProfile) -> UserProfileResponse:
     return UserProfileResponse.model_validate(profile)
 
 
+def _apply_authenticated_profile(
+    db: Session,
+    user: User,
+    request: AgentTurnRequest,
+) -> None:
+    profile = db.get(UserProfile, user.id)
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Profile not found",
+        )
+    request.profile = AgentProfile(
+        diet=profile.diet,
+        allergens=profile.allergens,
+        city=profile.city,
+        default_budget=profile.default_budget,
+    )
+    if profile.address:
+        request.delivery_address = profile.address
+
+
+def _user_tool(
+    db: Session,
+    user: User,
+    name: str,
+    arguments: dict[str, object],
+) -> dict[str, object]:
+    try:
+        return execute_tool(db, user, name, arguments)
+    except McpToolError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from error
+
+
 def _order_response(order: Order) -> OrderResponse:
     items = [
         OrderItemResponse.model_validate(item)
@@ -198,12 +252,279 @@ def _owned_order(
     return order
 
 
+@app.get("/api/cart")
+def api_cart(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    user = authenticate(db, authorization)
+    return _user_tool(db, user, "view_cart", {})
+
+
+@app.post("/api/cart/items")
+def api_add_to_cart(
+    request: UserCartAddRequest,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    user = authenticate(db, authorization)
+    return _user_tool(
+        db,
+        user,
+        "add_to_cart",
+        {"dish_id": request.dish_id, "quantity": request.quantity},
+    )
+
+
+@app.patch("/api/cart/items/{dish_id}")
+def api_update_cart_item(
+    dish_id: str,
+    request: UserCartUpdateRequest,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    user = authenticate(db, authorization)
+    item = (
+        db.query(CartItem)
+        .filter(
+            CartItem.user_id == user.id,
+            CartItem.dish_id == dish_id,
+        )
+        .first()
+    )
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Cart item not found",
+        )
+    item.quantity = request.quantity
+    db.commit()
+    return _user_tool(db, user, "view_cart", {})
+
+
+@app.delete("/api/cart/items/{dish_id}")
+def api_remove_cart_item(
+    dish_id: str,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    user = authenticate(db, authorization)
+    deleted = (
+        db.query(CartItem)
+        .filter(
+            CartItem.user_id == user.id,
+            CartItem.dish_id == dish_id,
+        )
+        .delete(synchronize_session=False)
+    )
+    if deleted == 0:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Cart item not found",
+        )
+    db.commit()
+    return _user_tool(db, user, "view_cart", {})
+
+
+@app.delete("/api/cart")
+def api_clear_cart(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    user = authenticate(db, authorization)
+    db.query(CartItem).filter(CartItem.user_id == user.id).delete(
+        synchronize_session=False
+    )
+    db.commit()
+    return _user_tool(db, user, "view_cart", {})
+
+
+@app.post("/api/orders/preview")
+def api_preview_order(
+    request: OrderPreviewRequest,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    user = authenticate(db, authorization)
+    return _user_tool(
+        db,
+        user,
+        "preview_order",
+        {
+            "delivery_address": request.delivery_address,
+            "user_lat": request.user_lat,
+            "user_lng": request.user_lng,
+        },
+    )
+
+
+@app.post("/api/orders/place")
+def api_place_order(
+    request: UserOrderPlaceRequest,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    user = authenticate(db, authorization)
+    return _user_tool(
+        db,
+        user,
+        "place_order",
+        {
+            "confirmation_id": request.confirmation_id,
+            "confirmed": request.confirmed,
+        },
+    )
+
+
+@app.get("/api/orders")
+def api_order_history(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> list[OrderResponse]:
+    user = authenticate(db, authorization)
+    orders = (
+        db.query(Order)
+        .filter(Order.user_id == user.id)
+        .order_by(Order.created_at.desc())
+        .all()
+    )
+    return [_order_response(order) for order in orders]
+
+
+@app.get("/api/orders/{order_id}", response_model=OrderResponse)
+def api_order_detail(
+    order_id: str,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    user = authenticate(db, authorization)
+    return _order_response(_owned_order(db, order_id, user))
+
+
+@app.post("/api/orders/{order_id}/advance", response_model=OrderResponse)
+def api_advance_order(
+    order_id: str,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    user = authenticate(db, authorization)
+    order = _owned_order(db, order_id, user)
+    if order.status not in ORDER_LIFECYCLE:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Order cannot advance from its current status",
+        )
+    index = ORDER_LIFECYCLE.index(order.status)
+    if index == len(ORDER_LIFECYCLE) - 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Order has already been delivered",
+        )
+    order.status = ORDER_LIFECYCLE[index + 1]
+    db.commit()
+    db.refresh(order)
+    return _order_response(order)
+
+
+@app.post("/api/orders/{order_id}/cancel", response_model=OrderResponse)
+def api_cancel_order(
+    order_id: str,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    user = authenticate(db, authorization)
+    order = _owned_order(db, order_id, user)
+    if order.status not in CANCELLABLE_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Order is not cancellable in its current status",
+        )
+    order.status = "CANCELLED"
+    db.commit()
+    db.refresh(order)
+    return _order_response(order)
+
+
+@app.get("/api/preferences/usual")
+def api_usual_order(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    user = authenticate(db, authorization)
+    order = (
+        db.query(Order)
+        .filter(Order.user_id == user.id)
+        .order_by(Order.created_at.desc())
+        .first()
+    )
+    if order is None:
+        return {"dish_ids": [], "names": []}
+    return {
+        "dish_ids": [str(item["dish_id"]) for item in order.items_json],
+        "names": [str(item["name"]) for item in order.items_json],
+    }
+
+
 @app.post("/agent/turn", response_model=AgentTurnResponse)
 def agent_turn(
     request: AgentTurnRequest,
+    authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ) -> AgentTurnResponse:
-    return run_turn(db, request)
+    user = authenticate(db, authorization) if authorization is not None else None
+    if user is not None:
+        _apply_authenticated_profile(db, user, request)
+    return run_turn(db, request, user_id=user.id if user else None)
+
+
+@app.post("/agent/turn/stream")
+async def agent_turn_stream(
+    turn_request: AgentTurnRequest,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    user = authenticate(db, authorization)
+    _apply_authenticated_profile(db, user, turn_request)
+    response = run_turn(db, turn_request, user_id=user.id)
+
+    async def events():
+        yield "data: " + json.dumps(
+            {"type": "status", "text": "Understanding request"}
+        ) + "\n\n"
+        yield "data: " + json.dumps(
+            {"type": "status", "text": "Applying profile guardrails"}
+        ) + "\n\n"
+        for tool_call in response.audit_log.tool_calls:
+            yield "data: " + json.dumps(
+                {
+                    "type": "tool",
+                    "text": f"Executed {tool_call['tool']}",
+                    "tool": tool_call["tool"],
+                    "result": tool_call["result"],
+                }
+            ) + "\n\n"
+        for start in range(0, len(response.assistant_message), 24):
+            yield "data: " + json.dumps(
+                {
+                    "type": "message",
+                    "text": response.assistant_message[start:start + 24],
+                }
+            ) + "\n\n"
+        yield "data: " + json.dumps(
+            {
+                "type": "done",
+                "response": response.model_dump(),
+            }
+        ) + "\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/audit/{session_id}")
@@ -398,7 +719,10 @@ def add_to_cart(
 
     cart_items = (
         db.query(CartItem)
-        .filter(CartItem.session_id == request.session_id)
+        .filter(
+            CartItem.session_id == request.session_id,
+            CartItem.user_id.is_(None),
+        )
         .all()
     )
     if cart_items and cart_items[0].restaurant_id != dish.restaurant_id:
@@ -438,7 +762,10 @@ def get_cart(
 ) -> CartResponse:
     cart_items = (
         db.query(CartItem)
-        .filter(CartItem.session_id == session_id)
+        .filter(
+            CartItem.session_id == session_id,
+            CartItem.user_id.is_(None),
+        )
         .order_by(CartItem.id)
         .all()
     )
@@ -484,7 +811,10 @@ def clear_cart(
 ) -> dict[str, str]:
     (
         db.query(CartItem)
-        .filter(CartItem.session_id == session_id)
+        .filter(
+            CartItem.session_id == session_id,
+            CartItem.user_id.is_(None),
+        )
         .delete(synchronize_session=False)
     )
     db.commit()
@@ -498,7 +828,10 @@ def create_order(
 ) -> OrderResponse:
     cart_items = (
         db.query(CartItem)
-        .filter(CartItem.session_id == request.session_id)
+        .filter(
+            CartItem.session_id == request.session_id,
+            CartItem.user_id.is_(None),
+        )
         .order_by(CartItem.id)
         .all()
     )
@@ -568,7 +901,10 @@ def create_order(
     db.flush()
     (
         db.query(CartItem)
-        .filter(CartItem.session_id == request.session_id)
+        .filter(
+            CartItem.session_id == request.session_id,
+            CartItem.user_id.is_(None),
+        )
         .delete(synchronize_session=False)
     )
     db.commit()
@@ -583,7 +919,7 @@ def get_order(
     authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ) -> OrderResponse:
-    user = _optional_user(db, authorization)
+    user = authenticate(db, authorization)
     return _order_response(_owned_order(db, order_id, user))
 
 
@@ -593,7 +929,7 @@ def advance_order(
     authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ) -> OrderResponse:
-    user = _optional_user(db, authorization)
+    user = authenticate(db, authorization)
     order = _owned_order(db, order_id, user)
     if order.status not in ORDER_LIFECYCLE:
         raise HTTPException(
@@ -618,7 +954,7 @@ def cancel_order(
     authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ) -> OrderResponse:
-    user = _optional_user(db, authorization)
+    user = authenticate(db, authorization)
     order = _owned_order(db, order_id, user)
     if order.status not in CANCELLABLE_STATUSES:
         raise HTTPException(
@@ -637,12 +973,10 @@ def usual_order(
     authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
-    user = _optional_user(db, authorization)
-    query = db.query(Order)
-    if user is not None:
-        query = query.filter(Order.user_id == user.id)
-    else:
-        query = query.filter(Order.session_id == session_id)
+    query = db.query(Order).filter(
+        Order.session_id == session_id,
+        Order.user_id.is_(None),
+    )
     order = query.order_by(Order.created_at.desc()).first()
     if order is None:
         return {"dish_ids": [], "names": []}

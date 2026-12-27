@@ -138,6 +138,7 @@ class UserProfile(Base):
         ForeignKey("users.id"),
         primary_key=True,
     )
+    name: Mapped[str] = mapped_column(String, nullable=False, default="")
     diet: Mapped[str] = mapped_column(String, nullable=False, default="veg")
     allergens: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     city: Mapped[str] = mapped_column(String, nullable=False)

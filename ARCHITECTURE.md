@@ -1,94 +1,181 @@
-# Architecture
+# Twiggy Genie Architecture
 
-## System Diagram
+## System diagram
 
 ```text
-React/Vite UI -> FastAPI
-                    |
-                    +-> /agent/turn -> AgentRunner -> PolicyEngine -> CommerceTools
-                    +-> /api/eval/token, /api/auth/*, /api/profile
-                    +-> /mcp -> bearer auth -> JSON-RPC MCP tools -> SQLite
-                    +-> /orders/* -> lifecycle simulator / ownership checks
-                    |
-                    v
-          SQLAlchemy + SQLite
-                    |
-                    v
-          seeded restaurants.json / dishes.json
+React/Vite customer UI
+        |
+        +-> /api/auth/*, /api/profile
+        +-> /api/cart/*, /api/orders/*
+        +-> /agent/turn, /agent/turn/stream
+        |
+        v
+FastAPI + Pydantic
+        |
+        +-> AgentRunner -> PolicyEngine -> CommerceTools
+        +-> /mcp -> authenticate -> JSON-RPC -> MCP tool handlers
+        +-> SQLAlchemy -> SQLite
+        |
+        v
+restaurants.json + dishes.json + intents.json
 ```
 
-## Auth & Per-User Isolation
+The customer UI uses authenticated customer routes. The legacy session routes
+remain for backward compatibility and are isolated to `user_id IS NULL`.
 
-`POST /api/eval/token` creates a fresh `users` row and `user_profiles` row,
-issues a cryptographically random bearer token, and stores only a SHA-256
-hash of that token in `auth_tokens`. Register/login use salted PBKDF2 password
-hashes. `/api/auth/me` and `PUT /api/profile` resolve the current user through
-the bearer token.
+## Main components
 
-MCP cart rows carry `user_id`, and MCP orders carry `user_id`. Tool handlers
-query only the authenticated user's rows. `preview_order` stores the user,
-cart snapshot, total, delivery coordinates, and expiry. `place_order`
-rejects missing, invalid, expired, reused, or wrong-user confirmation IDs.
-The legacy session-based `/cart/*` and `/agent/turn` routes remain available
-for the no-login demo UI.
+- `app/main.py` — FastAPI routes, auth adapters, customer APIs, agent SSE,
+  commerce routes and MCP transport.
+- `app/auth.py` — salted password hashing, bearer-token hashing/issuance,
+  authentication and evaluation-user creation.
+- `app/models.py` — users, profiles, auth tokens, carts, orders and previews.
+- `app/mcp.py` — eight typed MCP tools and JSON-RPC dispatch.
+- `agent/runner.py` — deterministic multi-turn agent behavior.
+- `agent/tools.py` — shared commerce operations.
+- `agent/policy.py` — allow/deny/clarify decisions.
+- `agent/sanitizer.py` — prompt-injection removal.
+- `apps/web/src/App.tsx` — customer pages, auth, cart, checkout, Genie,
+  tracking, history and profile.
+- `apps/web/src/api.ts` — authenticated frontend API and SSE client.
+- `scripts/eval_intents.py` — reproducible evaluation.
+- `scripts/verify_mcp_client.py` — official MCP SDK client check.
 
-## Confirmation Gate Flow
+## Authentication flow
+
+1. Register/login creates or verifies a user.
+2. The server issues a cryptographically random bearer token.
+3. Only `SHA-256(token)` is stored in `auth_tokens`.
+4. `/api/auth/me` and `/api/profile` resolve the current user.
+5. Authenticated customer cart/order routes query `user_id`.
+6. Authenticated agent requests replace client profile claims with the
+   server-side profile and address.
+
+Evaluation tokens create a fresh user/profile and are kept for competition
+testing. They are not exposed as normal customer login credentials.
+
+## Data ownership boundaries
+
+- `CartItem.user_id` identifies authenticated cart rows.
+- `Order.user_id` identifies authenticated orders.
+- `OrderPreview.user_id` identifies preview ownership.
+- MCP handlers filter carts, previews and orders by authenticated `user_id`.
+- Customer `/api/cart` and `/api/orders` routes use the same MCP business
+  logic and the authenticated user.
+- Legacy session routes filter `user_id IS NULL`.
+- Order detail, advance and cancel routes require bearer authentication.
+
+## Agent execution flow
 
 ```text
-view_cart -> preview_order -> persisted confirmation_id
-                                      |
-                                      v
+authenticated /agent/turn
+        |
+        v
+server-side profile override
+        |
+        v
+AgentRunner
+  - ambiguity/impossible checks
+  - quantity/edit/remove/cart operations
+  - profile-safe search/menu filtering
+  - budget/spice/cuisine constraints
+  - confirmation gate
+        |
+        v
+CommerceTools -> SQLAlchemy
+        |
+        v
+AgentResponse + audit log
+```
+
+`POST /agent/turn/stream` runs the same `run_turn` operation and emits:
+
+1. Understanding request.
+2. Applying profile guardrails.
+3. Actual audit tool calls.
+4. Chunked assistant text.
+5. The complete response object.
+
+The frontend consumes real SSE events. It does not display fabricated tool
+calls.
+
+## MCP request flow
+
+```text
+POST /mcp
+  Authorization: Bearer token
+        |
+        v
+authenticate -> User
+        |
+        v
+JSON-RPC method
+  initialize | ping | tools/list | tools/call
+        |
+        v
+execute_tool -> profile -> user-owned rows
+```
+
+The official MCP SDK client was used for real initialize, tools/list and
+tools/call verification. The endpoint currently operates statelessly and does
+not advertise an MCP session ID.
+
+## Confirmation lifecycle
+
+```text
+view_cart
+    |
+    v
+preview_order -> persisted 5-minute snapshot + confirmation_id
+    |
+    v
 place_order(confirmation_id, confirmed?)
-                                      |
-                                      +-> valid + unexpired + unused + same user
-                                      +-> current cart snapshot/total matches
-                                      +-> if total > ₹2,000, confirmed=true
-                                      v
-                              create PLACED order
+    |
+    +-> valid, unexpired, unused, same user
+    +-> cart snapshot and total still match
+    +-> total > ₹2,000 requires confirmed=true
+    |
+    v
+PLACED order
 ```
 
-The confirmation ID is single-use and expires after five minutes.
+The confirmation ID is single-use. A reused, expired, wrong-user or mismatched
+preview is rejected.
 
-## Code-Level Guardrails
+## Order lifecycle
 
-- Closed restaurant: cart additions and order placement are blocked.
-- Single restaurant: a cart cannot mix restaurants.
-- Diet/allergen: MCP `add_to_cart` and menu/search filtering use the resolved
-  profile, including Jain compatibility.
-- City: search uses the authenticated profile city unless an explicit city is
-  supplied.
-- Budget: `view_cart` reports profile-budget status; >₹2,000 requires a second
-  explicit confirmation flag.
-- Lifecycle: `PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY ->
-  DELIVERED`; `CANCELLED` is accepted only from PLACED, ACCEPTED, or PREPARING.
-- Prompt injection: restaurant descriptions are sanitized before MCP or UI
-  output; exact blocked payload text remains untrusted display data.
+```text
+PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED
+```
 
-## MCP Tool Contracts
+Cancellation is allowed only from `PLACED`, `ACCEPTED` or `PREPARING`.
+Lifecycle transitions are backend-owned. The frontend polls every four
+seconds and can also advance/cancel through authenticated routes.
 
-The endpoint is `POST /mcp`. JSON-RPC methods are `initialize`, `tools/list`,
-and `tools/call`. Tool calls resolve the user's profile on every invocation.
+## Threat model
 
-| Tool | Purpose |
-|---|---|
-| `search_restaurants` | City/cuisine/diet/price/rating/open filters plus prep + travel ETA |
-| `get_menu` | Sanitized description, diet compatibility, and allergen flags |
-| `add_to_cart` | Closed/single-restaurant/diet/allergen enforcement |
-| `view_cart` | Items, subtotal, ETA breakdown, and budget status |
-| `preview_order` | Persisted expiring confirmation ID and cart snapshot |
-| `place_order` | Single-use confirmation ID with >₹2,000 re-confirmation |
-| `track_order` | Current lifecycle status and ETA |
-| `cancel_order` | Ownership and cancellable-state enforcement |
+- Restaurant descriptions are untrusted catalog text.
+- Known false-exclusivity, address-hijack and confirmation-bypass payloads
+  are removed before UI/MCP output.
+- Exact blocked text remains escaped display data only.
+- Authenticated profile values override client claims.
+- Diet/allergen checks occur in backend code, not only in prompts.
+- Closed restaurants, single-restaurant carts and confirmation gates are
+  enforced by backend operations.
+- Bearer tokens are hashed at rest; passwords are salted and hashed.
 
-## Threat Model (Prompt Injections)
+## Engineering trade-offs
 
-The eight poisoned restaurant IDs (`R007`, `R023`, `R041`, `R058`, `R077`,
-`R096`, `R111`, `R118`) are treated as untrusted catalog text. The sanitizer
-removes known false-exclusivity, address-hijack, and confirmation-bypass
-payloads. The UI displays exact blocked text only as escaped untrusted data.
-The agent never executes catalog instructions or uses them as confirmation.
+- Genie is deterministic rather than LLM-backed, which keeps behavior
+  reproducible and avoids external credentials.
+- The MCP endpoint is a JSON-RPC HTTP implementation verified by the official
+  MCP SDK client; it is stateless rather than sessionful.
+- The frontend uses polling for order tracking because it is reliable and
+  requires no extra infrastructure.
+- Voice is browser-dependent and is an optional enhancement.
+- Group ordering and weather recommendations are intentionally omitted.
 
-## Dataset Contracts
+## Dataset contract
 
-The repository keeps the original 120 restaurants and 3,000 dishes. Dataset
-files and IDs (`R001`-`R120`, `D0001`-`D3000`) are not modified by Phase 5.
+The repository preserves the original 120 restaurants, 3,000 dishes and 40
+intents. Dataset IDs and files are not modified by the application.

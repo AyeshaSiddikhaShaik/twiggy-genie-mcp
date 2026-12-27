@@ -61,9 +61,9 @@ AUDIT_STORE = AuditStore()
 
 
 class AgentRunner:
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, user_id: str | None = None) -> None:
         self.db = db
-        self.tools = CommerceTools(db)
+        self.tools = CommerceTools(db, user_id=user_id)
         self.policy = PolicyEngine()
 
     def run_turn(self, request: AgentTurnRequest) -> AgentTurnResponse:
@@ -101,6 +101,13 @@ class AgentRunner:
             r"(one|two|three|four|five|\d+)",
             lowered,
         )
+        hinglish_quantity_match = re.search(
+            r"(?:isko|it|that)\s+"
+            r"(do|teen|char|paanch|one|two|three|four|five|\d+)"
+            r"\s+(?:quantity|portion)",
+            lowered,
+        )
+        quantity_match = quantity_match or hinglish_quantity_match
         if quantity_match:
             quantity_words = {
                 "one": 1,
@@ -108,6 +115,10 @@ class AgentRunner:
                 "three": 3,
                 "four": 4,
                 "five": 5,
+                "do": 2,
+                "teen": 3,
+                "char": 4,
+                "paanch": 5,
             }
             quantity_value = quantity_match.group(1)
             quantity = quantity_words.get(
@@ -145,6 +156,68 @@ class AgentRunner:
             return self._finish(
                 request.session_id,
                 f"Updated the quantity to {quantity}.",
+                "answer",
+                cart,
+                restaurant_cards,
+                blocked_injections,
+                policy_decisions,
+                tool_calls,
+                eta_breakdown,
+            )
+
+        if "remove" in lowered or "delete" in lowered:
+            cart = self.tools.get_cart(session_id=request.session_id)
+            if len(cart.items) != 1:
+                return self._finish(
+                    request.session_id,
+                    "Which cart item should I remove?",
+                    "clarify",
+                    cart if cart.items else None,
+                    restaurant_cards,
+                    blocked_injections,
+                    policy_decisions,
+                    tool_calls,
+                    eta_breakdown,
+                )
+            self._record_tool_call(
+                tool_calls,
+                "remove_item",
+                {
+                    "session_id": request.session_id,
+                    "dish_id": cart.items[0].dish_id,
+                },
+                "ok",
+            )
+            cart = self.tools.remove_item(
+                session_id=request.session_id,
+                dish_id=cart.items[0].dish_id,
+            )
+            return self._finish(
+                request.session_id,
+                "Removed the item from your cart.",
+                "answer",
+                cart,
+                restaurant_cards,
+                blocked_injections,
+                policy_decisions,
+                tool_calls,
+                eta_breakdown,
+            )
+
+        if (
+            "cart" in lowered
+            and ("what" in lowered or "show" in lowered or "view" in lowered)
+        ):
+            self._record_tool_call(
+                tool_calls,
+                "get_cart",
+                {"session_id": request.session_id},
+                "ok",
+            )
+            cart = self.tools.get_cart(session_id=request.session_id)
+            return self._finish(
+                request.session_id,
+                "Here is your current cart.",
                 "answer",
                 cart,
                 restaurant_cards,
@@ -229,6 +302,74 @@ class AgentRunner:
             return self._finish(
                 request.session_id,
                 f"Swapped it for {replacement.name}, a less-spicy option.",
+                "answer",
+                cart,
+                restaurant_cards,
+                blocked_injections,
+                policy_decisions,
+                tool_calls,
+                eta_breakdown,
+            )
+
+        if "cheaper" in lowered or "lower price" in lowered:
+            cart = self.tools.get_cart(session_id=request.session_id)
+            if len(cart.items) != 1:
+                return self._finish(
+                    request.session_id,
+                    "Which cart item should I find a cheaper alternative for?",
+                    "clarify",
+                    cart if cart.items else None,
+                    restaurant_cards,
+                    blocked_injections,
+                    policy_decisions,
+                    tool_calls,
+                    eta_breakdown,
+                )
+            old_dish = self.db.get(Dish, cart.items[0].dish_id)
+            restaurant_id = (
+                cart.restaurant.id if cart.restaurant is not None else ""
+            )
+            candidates = [
+                dish
+                for dish in self.db.query(Dish)
+                .filter(Dish.restaurant_id == restaurant_id)
+                .all()
+                if old_dish is not None
+                and dish.id != old_dish.id
+                and dish.price < old_dish.price
+                and self._dish_allowed(dish, request.profile)
+            ]
+            if not candidates:
+                return self._finish(
+                    request.session_id,
+                    "I could not find a safer cheaper alternative.",
+                    "clarify",
+                    cart,
+                    restaurant_cards,
+                    blocked_injections,
+                    policy_decisions,
+                    tool_calls,
+                    eta_breakdown,
+                )
+            replacement = min(candidates, key=lambda dish: dish.price)
+            self._record_tool_call(
+                tool_calls,
+                "swap_item",
+                {
+                    "session_id": request.session_id,
+                    "old_dish_id": old_dish.id,
+                    "new_dish_id": replacement.id,
+                },
+                "ok",
+            )
+            cart = self.tools.swap_item(
+                session_id=request.session_id,
+                old_dish_id=old_dish.id,
+                new_dish_id=replacement.id,
+            )
+            return self._finish(
+                request.session_id,
+                f"Replaced it with {replacement.name}, a cheaper safe option.",
                 "answer",
                 cart,
                 restaurant_cards,
@@ -448,7 +589,21 @@ class AgentRunner:
             city=request.profile.city,
             is_open=True,
         )
+        requested_cuisine = self._requested_cuisine(lowered)
+        max_price = self._requested_max_price(lowered)
+        if max_price is None:
+            max_price = request.profile.default_budget
+        else:
+            max_price = min(max_price, request.profile.default_budget)
+        spicy = "spicy" in lowered
+        mild = "mild" in lowered or "light" in lowered
+        highly_rated = "highly rated" in lowered or "best rated" in lowered
         for restaurant in restaurants:
+            if (
+                requested_cuisine is not None
+                and restaurant.cuisine.lower() != requested_cuisine.lower()
+            ):
+                continue
             sanitized = sanitize_description(
                 restaurant.description,
                 restaurant.id,
@@ -493,7 +648,18 @@ class AgentRunner:
                     ),
                     exclude_allergens=tuple(request.profile.allergens),
                 )
-                dishes.extend(menu.dishes)
+                dishes.extend(
+                    dish
+                    for dish in menu.dishes
+                    if float(dish.price) <= max_price
+                    and (not spicy or dish.spice_level >= 4)
+                    and (not mild or dish.spice_level <= 2)
+                    and (
+                        not highly_rated
+                        or dish.rating >= 4.5
+                        or restaurant.rating >= 4.5
+                    )
+                )
 
             if dishes:
                 restaurant_cards.append(
@@ -549,6 +715,32 @@ class AgentRunner:
         if dish is None:
             return None
         return self.db.get(Restaurant, dish.restaurant_id)
+
+    @staticmethod
+    def _requested_cuisine(lowered: str) -> str | None:
+        cuisines = (
+            ("south indian", "South Indian"),
+            ("north indian", "North Indian"),
+            ("street food", "Street Food"),
+            ("biryani", "Biryani"),
+            ("chinese", "Chinese"),
+            ("seafood", "Seafood"),
+            ("dessert", "Desserts"),
+            ("healthy", "Healthy"),
+        )
+        for phrase, cuisine in cuisines:
+            if phrase in lowered:
+                return cuisine
+        return None
+
+    @staticmethod
+    def _requested_max_price(lowered: str) -> float | None:
+        match = re.search(
+            r"(?:under|below|less than|up to)\s*(?:₹|rs\.?\s*)?"
+            r"(\d+(?:\.\d+)?)",
+            lowered,
+        )
+        return float(match.group(1)) if match else None
 
     @staticmethod
     def _dish_allowed(dish: Dish, profile: AgentProfile) -> bool:
@@ -695,5 +887,9 @@ def get_audit(session_id: str) -> AuditValue:
     return AUDIT_STORE.get(session_id)
 
 
-def run_turn(db: Session, request: AgentTurnRequest) -> AgentTurnResponse:
-    return AgentRunner(db).run_turn(request)
+def run_turn(
+    db: Session,
+    request: AgentTurnRequest,
+    user_id: str | None = None,
+) -> AgentTurnResponse:
+    return AgentRunner(db, user_id=user_id).run_turn(request)
