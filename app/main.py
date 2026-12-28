@@ -25,6 +25,7 @@ from app.auth import (
     login,
     register,
     reset_password,
+    revoke_token,
     send_password_reset_email,
     verify_password_reset_email_service,
 )
@@ -236,6 +237,15 @@ def auth_me(
         email=user.email,
         profile=_profile_response(profile),
     )
+
+
+@app.post("/api/auth/logout")
+def auth_logout(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    revoke_token(db, authorization)
+    return {"message": "Logged out"}
 
 
 @app.put("/api/profile", response_model=UserProfileResponse)

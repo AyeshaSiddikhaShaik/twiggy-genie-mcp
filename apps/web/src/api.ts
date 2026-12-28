@@ -159,6 +159,19 @@ export async function login(input: LoginInput): Promise<void> {
   setToken(result.token);
 }
 
+export async function logout(tokenOverride?: string): Promise<void> {
+  try {
+    await request<{ message: string }>("/api/auth/logout", {
+      method: "POST",
+      headers: tokenOverride
+        ? { Authorization: `Bearer ${tokenOverride}` }
+        : undefined,
+    });
+  } finally {
+    clearToken();
+  }
+}
+
 export async function forgotPassword(
   email: string,
 ): Promise<ForgotPasswordResponse> {

@@ -56,10 +56,25 @@ def issue_token(db: Session, user_id: str) -> str:
             token_hash=_token_hash(token),
             user_id=user_id,
             created_at=datetime.now(UTC),
+            expires_at=datetime.now(UTC) + timedelta(hours=24),
         )
     )
     db.commit()
     return token
+
+
+def revoke_token(db: Session, authorization: str | None) -> bool:
+    if authorization is None or not authorization.lower().startswith("bearer "):
+        return False
+    token = authorization[7:].strip()
+    if not token:
+        return False
+    auth_token = db.get(AuthToken, _token_hash(token))
+    if auth_token is None:
+        return False
+    db.delete(auth_token)
+    db.commit()
+    return True
 
 
 def authenticate(db: Session, authorization: str | None) -> User:
@@ -83,7 +98,19 @@ def authenticate(db: Session, authorization: str | None) -> User:
             detail="Invalid bearer token",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    if auth_token.expires_at is not None and auth_token.expires_at <= datetime.now(UTC):
+    now = datetime.now(UTC)
+    if auth_token.expires_at is None:
+        created_at = auth_token.created_at
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=UTC)
+        expires_at = created_at + timedelta(hours=24)
+        auth_token.expires_at = expires_at
+        db.commit()
+    else:
+        expires_at = auth_token.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+    if expires_at <= now:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Expired bearer token",

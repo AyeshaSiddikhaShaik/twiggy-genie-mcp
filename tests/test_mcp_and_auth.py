@@ -11,7 +11,7 @@ from app.database import SessionLocal
 from app import main as main_module
 from app.main import app
 from app.mcp import MCP_TOOLS
-from app.models import Dish, OrderPreview, PasswordResetToken, User
+from app.models import AuthToken, Dish, OrderPreview, PasswordResetToken, User
 
 
 @pytest.fixture(scope="module")
@@ -167,6 +167,124 @@ def test_eval_token_profile_auth_and_auth_endpoints(
     )
     assert restored.status_code == 200
     assert restored.json()["email"] == email
+
+
+def test_existing_account_login_rejects_wrong_password_and_expires_token(
+    client: TestClient,
+) -> None:
+    email = f"existing-{uuid4().hex}@example.com"
+    registered = client.post(
+        "/api/auth/register",
+        json={
+            "email": email,
+            "password": "current-password",
+            "name": "Existing User",
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "budget": 500,
+        },
+    )
+    assert registered.status_code == 200
+
+    wrong = client.post(
+        "/api/auth/login",
+        json={"email": email.upper(), "password": "wrong-password"},
+    )
+    assert wrong.status_code == 401
+
+    login = client.post(
+        "/api/auth/login",
+        json={"email": email.upper(), "password": "current-password"},
+    )
+    assert login.status_code == 200
+    token = login.json()["token"]
+
+    with SessionLocal() as db:
+        auth_token = db.get(AuthToken, hashlib.sha256(token.encode("utf-8")).hexdigest())
+        assert auth_token is not None
+        assert auth_token.expires_at is not None
+        auth_token.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+        db.commit()
+
+    expired = client.get(
+        "/api/auth/me",
+        headers=auth_headers(token),
+    )
+    assert expired.status_code == 401
+
+
+def test_logout_revokes_access_token(client: TestClient) -> None:
+    email = f"logout-{uuid4().hex}@example.com"
+    registered = client.post(
+        "/api/auth/register",
+        json={
+            "email": email,
+            "password": "logout-password",
+            "name": "Logout User",
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "budget": 500,
+        },
+    )
+    assert registered.status_code == 200
+    token = registered.json()["token"]
+
+    logout = client.post(
+        "/api/auth/logout",
+        headers=auth_headers(token),
+    )
+    assert logout.status_code == 200
+    me = client.get(
+        "/api/auth/me",
+        headers=auth_headers(token),
+    )
+    assert me.status_code == 401
+
+
+def test_legacy_no_expiry_token_receives_24_hour_expiration(
+    client: TestClient,
+) -> None:
+    email = f"legacy-token-{uuid4().hex}@example.com"
+    registered = client.post(
+        "/api/auth/register",
+        json={
+            "email": email,
+            "password": "legacy-password",
+            "name": "Legacy Token",
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "budget": 500,
+        },
+    )
+    assert registered.status_code == 200
+    token = registered.json()["token"]
+
+    with SessionLocal() as db:
+        auth_token = db.get(
+            AuthToken,
+            hashlib.sha256(token.encode("utf-8")).hexdigest(),
+        )
+        assert auth_token is not None
+        auth_token.created_at = datetime.now(UTC)
+        auth_token.expires_at = None
+        db.commit()
+
+    me = client.get(
+        "/api/auth/me",
+        headers=auth_headers(token),
+    )
+    assert me.status_code == 200
+
+    with SessionLocal() as db:
+        auth_token = db.get(
+            AuthToken,
+            hashlib.sha256(token.encode("utf-8")).hexdigest(),
+        )
+        assert auth_token is not None
+        assert auth_token.expires_at is not None
 
 
 def test_mcp_checkout_requires_delivery_address(client: TestClient) -> None:

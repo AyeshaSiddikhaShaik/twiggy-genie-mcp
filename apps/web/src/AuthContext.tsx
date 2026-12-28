@@ -13,6 +13,7 @@ import {
   getMe,
   getToken,
   login as apiLogin,
+  logout as apiLogout,
   register as apiRegister,
   type AuthUser,
   type LoginInput,
@@ -137,12 +138,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(() => {
+    void apiLogout(token ?? undefined);
     clearToken();
     setTokenState(null);
     setUser(null);
     setError("");
     setStatus("unauthenticated");
-  }, []);
+  }, [token]);
 
   const value = useMemo(
     () => ({
