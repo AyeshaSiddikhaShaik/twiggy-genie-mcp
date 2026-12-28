@@ -153,7 +153,15 @@ MCP_TOOLS: list[dict[str, object]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "delivery_address": {"type": "string"},
+                "delivery_address": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500,
+                    "description": (
+                        "Delivery address. May be omitted only when the "
+                        "authenticated profile already has an address."
+                    ),
+                },
                 "user_lat": {"type": "number"},
                 "user_lng": {"type": "number"},
             },
@@ -598,6 +606,15 @@ def _preview_order(
     rows = _cart_rows(db, user)
     if not rows:
         raise McpToolError("Cart is empty")
+    provided_address = str(arguments.get("delivery_address") or "")
+    if len(provided_address) > 500:
+        raise McpToolError("Delivery address must be 500 characters or fewer")
+    delivery_address = provided_address.strip() or profile.address.strip()
+    if not delivery_address:
+        raise McpToolError("A delivery address is required before checkout")
+    if len(delivery_address) > 500:
+        raise McpToolError("Delivery address must be 500 characters or fewer")
+
     cart = _cart_details(db, user, profile)
     confirmation_id = uuid4().hex
     expires_at = datetime.now(UTC) + timedelta(minutes=5)
@@ -606,9 +623,7 @@ def _preview_order(
         user_id=user.id,
         cart_snapshot=_cart_snapshot(rows),
         total_price=float(cart["subtotal"]),
-        delivery_address=str(
-            arguments.get("delivery_address") or profile.address
-        ),
+        delivery_address=delivery_address,
         user_lat=float(arguments.get("user_lat", 12.9716)),
         user_lng=float(arguments.get("user_lng", 77.5946)),
         expires_at=expires_at,

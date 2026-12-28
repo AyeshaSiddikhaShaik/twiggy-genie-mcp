@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 import hashlib
+import smtplib
 from uuid import uuid4
 
 import pytest
@@ -7,8 +8,10 @@ from fastapi.testclient import TestClient
 from concurrent.futures import ThreadPoolExecutor
 
 from app.database import SessionLocal
+from app import main as main_module
 from app.main import app
-from app.models import Dish, OrderPreview, PasswordResetToken
+from app.mcp import MCP_TOOLS
+from app.models import Dish, OrderPreview, PasswordResetToken, User
 
 
 @pytest.fixture(scope="module")
@@ -155,9 +158,55 @@ def test_eval_token_profile_auth_and_auth_endpoints(
 
     login = client.post(
         "/api/auth/login",
-        json={"email": email, "password": "password123"},
+        json={"email": email.upper(), "password": "password123"},
     )
     assert login.status_code == 200
+    restored = client.get(
+        "/api/auth/me",
+        headers=auth_headers(login.json()["token"]),
+    )
+    assert restored.status_code == 200
+    assert restored.json()["email"] == email
+
+
+def test_mcp_checkout_requires_delivery_address(client: TestClient) -> None:
+    preview_tool = next(tool for tool in MCP_TOOLS if tool["name"] == "preview_order")
+    address_schema = preview_tool["inputSchema"]["properties"]["delivery_address"]
+    assert address_schema["minLength"] == 1
+    assert address_schema["maxLength"] == 500
+    assert "delivery_address" not in preview_tool["inputSchema"].get("required", [])
+
+    token = eval_token(client)
+    mcp_tool(client, token, "add_to_cart", {"dish_id": "D0001", "quantity": 1})
+
+    missing_address = mcp_error(
+        client,
+        token,
+        "preview_order",
+        {"user_lat": 12.9716, "user_lng": 77.5946},
+    )
+    assert "delivery address is required" in missing_address.lower()
+    long_address = mcp_error(
+        client,
+        token,
+        "preview_order",
+        {
+            "delivery_address": "A" * 501,
+            "user_lat": 12.9716,
+            "user_lng": 77.5946,
+        },
+    )
+    assert "500 characters or fewer" in long_address
+    assert mcp_tool(
+        client,
+        token,
+        "preview_order",
+        {
+            "delivery_address": "Test address",
+            "user_lat": 12.9716,
+            "user_lng": 77.5946,
+        },
+    )["confirmation_id"]
 
 
 def test_mcp_requires_bearer_token(client: TestClient) -> None:
@@ -814,6 +863,12 @@ def test_password_reset_dev_token_is_hidden_in_production(
 ) -> None:
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("PASSWORD_RESET_DEV_MODE", "true")
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    monkeypatch.setattr(
+        main_module,
+        "_check_password_reset_rate_limit",
+        lambda key: False,
+    )
     email = f"prod-reset-{uuid4().hex}@example.com"
     client.post(
         "/api/auth/register",
@@ -831,8 +886,114 @@ def test_password_reset_dev_token_is_hidden_in_production(
         "/api/auth/forgot-password",
         json={"email": email},
     )
-    assert response.status_code == 200
+    assert response.status_code == 503
     assert "dev_reset_token" not in response.json()
+    assert "not configured" in response.json()["detail"].lower()
+    unknown = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "unknown-production@example.invalid"},
+    )
+    assert unknown.status_code == 503
+    assert unknown.json()["detail"] == response.json()["detail"]
+
+
+def test_smtp_failure_invalidates_issued_reset_token(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    email = f"smtp-failure-{uuid4().hex}@example.com"
+    registered = client.post(
+        "/api/auth/register",
+        json={
+            "email": email,
+            "password": "password123",
+            "name": "SMTP Failure",
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "budget": 500,
+        },
+    )
+    assert registered.status_code == 200
+
+    def fail_delivery(email_address: str, raw_token: str) -> None:
+        raise smtplib.SMTPException("delivery failed")
+
+    monkeypatch.setattr(
+        main_module,
+        "verify_password_reset_email_service",
+        lambda: None,
+    )
+    monkeypatch.setattr(main_module, "send_password_reset_email", fail_delivery)
+    response = client.post(
+        "/api/auth/forgot-password",
+        json={"email": email},
+    )
+    unknown = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "unknown-smtp-failure@example.invalid"},
+    )
+    assert response.status_code == 200
+    assert unknown.status_code == 200
+    assert response.json() == unknown.json()
+    assert "delivery succeeds" in response.json()["message"]
+
+    with SessionLocal() as db:
+        user = db.query(User).filter(User.email == email).one()
+        token = (
+            db.query(PasswordResetToken)
+            .filter(PasswordResetToken.user_id == user.id)
+            .one()
+        )
+        assert token.used_at is not None
+
+
+def test_smtp_preflight_failure_does_not_enumerate_accounts(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    monkeypatch.setattr(
+        main_module,
+        "_check_password_reset_rate_limit",
+        lambda key: True,
+    )
+    email = f"preflight-{uuid4().hex}@example.com"
+    registered = client.post(
+        "/api/auth/register",
+        json={
+            "email": email,
+            "password": "password123",
+            "name": "Preflight",
+            "diet": "veg",
+            "allergens": [],
+            "city": "Bengaluru",
+            "budget": 500,
+        },
+    )
+    assert registered.status_code == 200
+
+    def fail_preflight() -> None:
+        raise smtplib.SMTPException("connection failed")
+
+    monkeypatch.setattr(
+        main_module,
+        "verify_password_reset_email_service",
+        fail_preflight,
+    )
+    known = client.post(
+        "/api/auth/forgot-password",
+        json={"email": email},
+    )
+    unknown = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "unknown@example.invalid"},
+    )
+    assert known.status_code == unknown.status_code == 503
+    assert known.json() == unknown.json()
 
 
 def test_password_reset_rate_limit_is_generic(
@@ -849,11 +1010,10 @@ def test_password_reset_rate_limit_is_generic(
         )
         for _ in range(6)
     ]
-    assert all(response.status_code == 200 for response in responses)
-    assert all(
-        "If an account exists" in response.json()["message"]
-        for response in responses
-    )
+    assert [response.status_code for response in responses] == [
+        200, 200, 200, 200, 200, 429,
+    ]
+    assert "sent" not in responses[-1].json()["detail"].lower()
 
 
 def test_authenticated_agent_stream_emits_real_audit_events(

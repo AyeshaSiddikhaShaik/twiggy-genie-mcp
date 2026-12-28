@@ -21,10 +21,12 @@ from app.auth import (
     authenticate,
     create_eval_token,
     create_password_reset,
+    invalidate_password_reset,
     login,
     register,
     reset_password,
     send_password_reset_email,
+    verify_password_reset_email_service,
 )
 from app.database import Base, engine, ensure_schema, get_db
 from app.mcp import McpToolError, execute_tool, handle_mcp
@@ -157,18 +159,37 @@ def auth_forgot_password(
         else "unknown"
     )
     rate_key = f"{client_ip}:{request.email.strip().lower()}"
+    dev_mode = (
+        os.getenv("PASSWORD_RESET_DEV_MODE", "false").lower() == "true"
+        and os.getenv("APP_ENV", "development").lower() != "production"
+    )
+    if not os.getenv("SMTP_HOST") and not dev_mode:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Password recovery email is not configured. "
+                "Contact support or try again later."
+            ),
+        )
     if not _check_password_reset_rate_limit(rate_key):
-        return {
-            "message": (
-                "If an account exists for that email, password recovery "
-                "instructions have been sent."
-            )
-        }
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Password recovery requests are temporarily rate-limited.",
+        )
+    if os.getenv("SMTP_HOST"):
+        try:
+            verify_password_reset_email_service()
+        except (smtplib.SMTPException, OSError, RuntimeError, ValueError) as error:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Password recovery email service is unavailable",
+            ) from error
+
     raw_token = create_password_reset(db, request)
     response: dict[str, object] = {
         "message": (
-            "If an account exists for that email, password recovery "
-            "instructions have been sent."
+            "If an account exists, recovery instructions will be sent when "
+            "email delivery succeeds. Contact support if no email arrives."
         )
     }
     if raw_token is None:
@@ -177,15 +198,10 @@ def auth_forgot_password(
     if os.getenv("SMTP_HOST"):
         try:
             send_password_reset_email(request.email.strip().lower(), raw_token)
-        except (smtplib.SMTPException, OSError, RuntimeError, ValueError) as error:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Password recovery email could not be sent",
-            ) from error
-    elif (
-        os.getenv("PASSWORD_RESET_DEV_MODE", "false").lower() == "true"
-        and os.getenv("APP_ENV", "development").lower() != "production"
-    ):
+        except (smtplib.SMTPException, OSError, RuntimeError, ValueError):
+            invalidate_password_reset(db, raw_token)
+            logger.warning("Password reset email delivery failed")
+    elif dev_mode:
         response["dev_reset_token"] = raw_token
     return response
 

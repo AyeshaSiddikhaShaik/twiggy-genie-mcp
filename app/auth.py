@@ -225,6 +225,14 @@ def reset_password(db: Session, request: ResetPasswordRequest) -> bool:
     return True
 
 
+def invalidate_password_reset(db: Session, raw_token: str) -> None:
+    reset = db.get(PasswordResetToken, _token_hash(raw_token))
+    if reset is None or reset.used_at is not None:
+        return
+    reset.used_at = datetime.now(UTC)
+    db.commit()
+
+
 def send_password_reset_email(email: str, raw_token: str) -> None:
     host = os.getenv("SMTP_HOST")
     if not host:
@@ -255,3 +263,19 @@ def send_password_reset_email(email: str, raw_token: str) -> None:
         if username:
             smtp.login(username, password or "")
         smtp.send_message(message)
+
+
+def verify_password_reset_email_service() -> None:
+    host = os.getenv("SMTP_HOST")
+    if not host:
+        raise RuntimeError("SMTP_HOST is not configured")
+
+    port = int(os.getenv("SMTP_PORT", "587"))
+    use_tls = os.getenv("SMTP_USE_TLS", "true").lower() == "true"
+    username = os.getenv("SMTP_USER")
+    password = os.getenv("SMTP_PASSWORD")
+    with smtplib.SMTP(host, port, timeout=10) as smtp:
+        if use_tls:
+            smtp.starttls()
+        if username:
+            smtp.login(username, password or "")
