@@ -230,6 +230,64 @@ def test_order_requires_confirmation_and_computes_totals(
     assert cart_response.json()["items"] == []
 
 
+def test_legacy_order_rejects_blank_address_and_stale_relationship(
+    client: TestClient,
+) -> None:
+    blank_session = "test-blank-address"
+    client.delete(f"/cart/{blank_session}")
+    assert client.post(
+        "/cart/add",
+        json={
+            "session_id": blank_session,
+            "dish_id": "D0001",
+            "quantity": 1,
+        },
+    ).status_code == 200
+    blank = client.post(
+        "/orders",
+        json={
+            "session_id": blank_session,
+            "delivery_address": "   ",
+            "user_lat": 13.04221,
+            "user_lng": 77.61355,
+            "confirmed": True,
+        },
+    )
+    assert blank.status_code == 409
+    assert "delivery address" in blank.json()["detail"].lower()
+
+    stale_session = "test-stale-cart"
+    client.delete(f"/cart/{stale_session}")
+    assert client.post(
+        "/cart/add",
+        json={
+            "session_id": stale_session,
+            "dish_id": "D0001",
+            "quantity": 1,
+        },
+    ).status_code == 200
+    with SessionLocal() as db:
+        row = (
+            db.query(CartItem)
+            .filter(CartItem.session_id == stale_session)
+            .one()
+        )
+        row.restaurant_id = "R007"
+        db.commit()
+    stale = client.post(
+        "/orders",
+        json={
+            "session_id": stale_session,
+            "delivery_address": "Test address",
+            "user_lat": 13.04221,
+            "user_lng": 77.61355,
+            "confirmed": True,
+        },
+    )
+    assert stale.status_code == 409
+    assert "historical dish/restaurant mismatch" in stale.json()["detail"].lower()
+
+
 def test_restaurant_and_dish_images_are_mapped(client: TestClient) -> None:
     chaat = client.get("/restaurants/R001")
     biryani = client.get("/restaurants/R031")

@@ -11,7 +11,7 @@ from app.database import SessionLocal
 from app import main as main_module
 from app.main import app
 from app.mcp import MCP_TOOLS
-from app.models import AuthToken, Dish, OrderPreview, PasswordResetToken, User
+from app.models import AuthToken, CartItem, Dish, OrderPreview, PasswordResetToken, User
 
 
 @pytest.fixture(scope="module")
@@ -285,6 +285,72 @@ def test_legacy_no_expiry_token_receives_24_hour_expiration(
         )
         assert auth_token is not None
         assert auth_token.expires_at is not None
+
+
+def test_cart_rejects_historical_dish_restaurant_mismatch(
+    client: TestClient,
+) -> None:
+    token = eval_token(client)
+    with SessionLocal() as db:
+        dish = db.get(Dish, "D0001")
+        assert dish is not None
+        dish.restaurant_id = "R007"
+        db.commit()
+    try:
+        error = mcp_error(
+            client,
+            token,
+            "add_to_cart",
+            {"dish_id": "D0001", "quantity": 1},
+        )
+        assert "historical restaurant mismatch" in error.lower()
+        cart = mcp_tool(client, token, "view_cart")
+        assert cart["items"] == []
+    finally:
+        with SessionLocal() as db:
+            dish = db.get(Dish, "D0001")
+            assert dish is not None
+            dish.restaurant_id = "R001"
+            db.commit()
+
+
+def test_existing_cart_mismatch_blocks_preview_and_preserves_cart(
+    client: TestClient,
+) -> None:
+    token = eval_token(client)
+    mcp_tool(
+        client,
+        token,
+        "add_to_cart",
+        {"dish_id": "D0001", "quantity": 1},
+    )
+    with SessionLocal() as db:
+        row = db.query(CartItem).filter(
+            CartItem.user_id.is_not(None)
+        ).order_by(CartItem.id.desc()).first()
+        assert row is not None
+        row.restaurant_id = "R007"
+        db.commit()
+    try:
+        error = mcp_error(
+            client,
+            token,
+            "preview_order",
+            {"delivery_address": "Safe address"},
+        )
+        assert "historical dish/restaurant mismatch" in error.lower()
+        with SessionLocal() as db:
+            assert db.query(CartItem).filter(
+                CartItem.user_id.is_not(None)
+            ).count() >= 1
+    finally:
+        with SessionLocal() as db:
+            row = db.query(CartItem).filter(
+                CartItem.user_id.is_not(None)
+            ).order_by(CartItem.id.desc()).first()
+            if row is not None:
+                row.restaurant_id = "R001"
+                db.commit()
 
 
 def test_mcp_checkout_requires_delivery_address(client: TestClient) -> None:
@@ -1053,10 +1119,9 @@ def test_smtp_failure_invalidates_issued_reset_token(
         "/api/auth/forgot-password",
         json={"email": "unknown-smtp-failure@example.invalid"},
     )
-    assert response.status_code == 200
+    assert response.status_code == 503
     assert unknown.status_code == 200
-    assert response.json() == unknown.json()
-    assert "delivery succeeds" in response.json()["message"]
+    assert "service is unavailable" in response.json()["detail"].lower()
 
     with SessionLocal() as db:
         user = db.query(User).filter(User.email == email).one()

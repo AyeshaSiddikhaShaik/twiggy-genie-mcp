@@ -227,8 +227,9 @@ def create_password_reset(db: Session, request: ForgotPasswordRequest) -> str | 
 
 
 def reset_password(db: Session, request: ResetPasswordRequest) -> bool:
-    reset = db.get(PasswordResetToken, _token_hash(request.token))
     now = datetime.now(UTC)
+    token_hash = _token_hash(request.token)
+    reset = db.get(PasswordResetToken, token_hash)
     if reset is None:
         return False
     expires_at = reset.expires_at
@@ -243,13 +244,30 @@ def reset_password(db: Session, request: ResetPasswordRequest) -> bool:
     user = db.get(User, reset.user_id)
     if user is None:
         return False
-    user.password_hash = password_hash(request.password)
-    reset.used_at = now
-    db.query(AuthToken).filter(AuthToken.user_id == user.id).delete(
-        synchronize_session=False
+    reserved = (
+        db.query(PasswordResetToken)
+        .filter(
+            PasswordResetToken.token_hash == token_hash,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > now,
+        )
+        .update(
+            {PasswordResetToken.used_at: now},
+            synchronize_session=False,
+        )
     )
-    db.commit()
-    return True
+    if reserved != 1:
+        return False
+    try:
+        user.password_hash = password_hash(request.password)
+        db.query(AuthToken).filter(AuthToken.user_id == user.id).delete(
+            synchronize_session=False
+        )
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        return False
 
 
 def invalidate_password_reset(db: Session, raw_token: str) -> None:

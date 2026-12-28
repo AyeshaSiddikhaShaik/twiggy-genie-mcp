@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 import json
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -36,6 +37,19 @@ ORDER_LIFECYCLE = (
     "DELIVERED",
 )
 CANCELLABLE_STATUSES = {"PLACED", "ACCEPTED", "PREPARING"}
+
+
+def _canonical_dish_restaurant_ids() -> dict[str, str]:
+    source_path = Path(__file__).resolve().parents[1] / "data" / "dishes.json"
+    records = json.loads(source_path.read_text(encoding="utf-8"))
+    return {
+        str(record["id"]): str(record["restaurant_id"])
+        for record in records
+        if isinstance(record, dict)
+    }
+
+
+CANONICAL_DISH_RESTAURANT_IDS = _canonical_dish_restaurant_ids()
 
 
 class McpToolError(Exception):
@@ -279,10 +293,44 @@ def _cart_snapshot(rows: list[CartItem]) -> list[dict[str, object]]:
         {
             "dish_id": row.dish_id,
             "quantity": row.quantity,
-            "restaurant_id": row.restaurant_id,
+            "restaurant_id": CANONICAL_DISH_RESTAURANT_IDS.get(
+                row.dish_id,
+                row.restaurant_id,
+            ),
         }
         for row in rows
     ]
+
+
+def _validate_cart_relationships(db: Session, rows: list[CartItem]) -> None:
+    if not rows:
+        raise McpToolError("Cart is empty")
+    restaurant_ids: set[str] = set()
+    for row in rows:
+        if row.quantity < 1:
+            raise McpToolError(
+                f"Invalid quantity for dish {row.dish_id}"
+            )
+        dish = db.get(Dish, row.dish_id)
+        if dish is None:
+            raise McpToolError(
+                f"Dish {row.dish_id} no longer exists"
+            )
+        canonical_restaurant_id = CANONICAL_DISH_RESTAURANT_IDS.get(
+            row.dish_id,
+            dish.restaurant_id,
+        )
+        if canonical_restaurant_id != dish.restaurant_id:
+            raise McpToolError(
+                "Cart contains a historical dish/restaurant mismatch"
+            )
+        if row.restaurant_id != canonical_restaurant_id:
+            raise McpToolError(
+                "Cart contains a historical dish/restaurant mismatch"
+            )
+        restaurant_ids.add(canonical_restaurant_id)
+    if len(restaurant_ids) != 1:
+        raise McpToolError("Single-restaurant cart enforced")
 
 
 def _cart_details(
@@ -569,7 +617,15 @@ def _add_to_cart(
     dish = db.get(Dish, dish_id)
     if dish is None:
         raise McpToolError("Dish not found")
-    restaurant = db.get(Restaurant, dish.restaurant_id)
+    canonical_restaurant_id = CANONICAL_DISH_RESTAURANT_IDS.get(
+        dish_id,
+        dish.restaurant_id,
+    )
+    if canonical_restaurant_id != dish.restaurant_id:
+        raise McpToolError(
+            "Dish data has a historical restaurant mismatch"
+        )
+    restaurant = db.get(Restaurant, canonical_restaurant_id)
     if restaurant is None or not restaurant.is_open:
         raise McpToolError("Restaurant is currently closed")
     if not _diet_allowed(dish, profile.diet):
@@ -578,7 +634,9 @@ def _add_to_cart(
         raise McpToolError("Dish conflicts with the authenticated allergen profile")
 
     rows = _cart_rows(db, user)
-    if rows and rows[0].restaurant_id != dish.restaurant_id:
+    if rows:
+        _validate_cart_relationships(db, rows)
+    if rows and rows[0].restaurant_id != canonical_restaurant_id:
         raise McpToolError("Single-restaurant cart enforced")
     existing = next((row for row in rows if row.dish_id == dish_id), None)
     if existing is None:
@@ -587,7 +645,7 @@ def _add_to_cart(
                 session_id=f"mcp-{user.id}",
                 user_id=user.id,
                 dish_id=dish.id,
-                restaurant_id=dish.restaurant_id,
+                restaurant_id=canonical_restaurant_id,
                 quantity=quantity,
             )
         )
@@ -606,6 +664,7 @@ def _preview_order(
     rows = _cart_rows(db, user)
     if not rows:
         raise McpToolError("Cart is empty")
+    _validate_cart_relationships(db, rows)
     provided_address = str(arguments.get("delivery_address") or "")
     if len(provided_address) > 500:
         raise McpToolError("Delivery address must be 500 characters or fewer")
@@ -664,6 +723,7 @@ def _place_order(
         raise McpToolError("confirmation_id has expired")
 
     rows = _cart_rows(db, user)
+    _validate_cart_relationships(db, rows)
     if _cart_snapshot(rows) != preview.cart_snapshot:
         raise McpToolError("Cart changed after preview")
     cart = _cart_details(
@@ -683,51 +743,58 @@ def _place_order(
     restaurant = db.get(Restaurant, rows[0].restaurant_id)
     if restaurant is None or not restaurant.is_open:
         raise McpToolError("Restaurant is currently closed")
-    reserved = (
-        db.query(OrderPreview)
-        .filter(
-            OrderPreview.id == confirmation_id,
-            OrderPreview.user_id == user.id,
-            OrderPreview.used.is_(False),
+    try:
+        reserved = (
+            db.query(OrderPreview)
+            .filter(
+                OrderPreview.id == confirmation_id,
+                OrderPreview.user_id == user.id,
+                OrderPreview.used.is_(False),
+            )
+            .update(
+                {OrderPreview.used: True},
+                synchronize_session=False,
+            )
         )
-        .update(
-            {OrderPreview.used: True},
-            synchronize_session=False,
+        if reserved != 1:
+            raise McpToolError("confirmation_id has already been used")
+        preview.used = True
+        items = [
+            {
+                "dish_id": item["dish_id"],
+                "name": item["name"],
+                "quantity": item["quantity"],
+                "unit_price": item["unit_price"],
+                "line_total": item["line_total"],
+            }
+            for item in cart["items"]
+        ]
+        order = Order(
+            id=uuid4().hex,
+            session_id=f"mcp-{user.id}",
+            user_id=user.id,
+            restaurant_id=restaurant.id,
+            items_json=items,
+            delivery_address=preview.delivery_address,
+            user_lat=preview.user_lat,
+            user_lng=preview.user_lng,
+            total_price=preview.total_price,
+            eta_minutes=int(cart["eta_minutes"]),
+            status="PLACED",
+            created_at=datetime.now(UTC),
         )
-    )
-    if reserved != 1:
-        raise McpToolError("confirmation_id has already been used")
-    preview.used = True
-    items = [
-        {
-            "dish_id": item["dish_id"],
-            "name": item["name"],
-            "quantity": item["quantity"],
-            "unit_price": item["unit_price"],
-            "line_total": item["line_total"],
-        }
-        for item in cart["items"]
-    ]
-    order = Order(
-        id=uuid4().hex,
-        session_id=f"mcp-{user.id}",
-        user_id=user.id,
-        restaurant_id=restaurant.id,
-        items_json=items,
-        delivery_address=preview.delivery_address,
-        user_lat=preview.user_lat,
-        user_lng=preview.user_lng,
-        total_price=preview.total_price,
-        eta_minutes=int(cart["eta_minutes"]),
-        status="PLACED",
-        created_at=datetime.now(UTC),
-    )
-    db.add(order)
-    db.query(CartItem).filter(CartItem.user_id == user.id).delete(
-        synchronize_session=False
-    )
-    db.commit()
-    db.refresh(order)
+        db.add(order)
+        db.query(CartItem).filter(CartItem.user_id == user.id).delete(
+            synchronize_session=False
+        )
+        db.commit()
+        db.refresh(order)
+    except McpToolError:
+        db.rollback()
+        raise
+    except Exception as error:
+        db.rollback()
+        raise McpToolError("Order could not be persisted") from error
     return {
         "order_id": order.id,
         "status": order.status,

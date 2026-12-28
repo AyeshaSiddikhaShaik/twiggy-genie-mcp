@@ -30,7 +30,12 @@ from app.auth import (
     verify_password_reset_email_service,
 )
 from app.database import Base, engine, ensure_schema, get_db
-from app.mcp import McpToolError, execute_tool, handle_mcp
+from app.mcp import (
+    CANONICAL_DISH_RESTAURANT_IDS,
+    McpToolError,
+    execute_tool,
+    handle_mcp,
+)
 from app.models import CartItem, Dish, Order, Restaurant, User, UserProfile
 from app.schemas import (
     AgentProfile,
@@ -199,9 +204,13 @@ def auth_forgot_password(
     if os.getenv("SMTP_HOST"):
         try:
             send_password_reset_email(request.email.strip().lower(), raw_token)
-        except (smtplib.SMTPException, OSError, RuntimeError, ValueError):
+        except (smtplib.SMTPException, OSError, RuntimeError, ValueError) as error:
             invalidate_password_reset(db, raw_token)
             logger.warning("Password reset email delivery failed")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Password recovery email service is unavailable",
+            ) from error
     elif dev_mode:
         response["dev_reset_token"] = raw_token
     return response
@@ -460,6 +469,24 @@ def api_update_cart_item(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Cart item not found",
+        )
+    dish = db.get(Dish, dish_id)
+    if dish is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cart dish no longer exists",
+        )
+    canonical_restaurant_id = CANONICAL_DISH_RESTAURANT_IDS.get(
+        dish_id,
+        dish.restaurant_id,
+    )
+    if (
+        canonical_restaurant_id != dish.restaurant_id
+        or item.restaurant_id != canonical_restaurant_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cart contains a historical dish/restaurant mismatch",
         )
     item.quantity = request.quantity
     db.commit()
@@ -1000,6 +1027,17 @@ def create_order(
     request: OrderCreateRequest,
     db: Session = Depends(get_db),
 ) -> OrderResponse:
+    delivery_address = request.delivery_address.strip()
+    if not delivery_address:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A delivery address is required before checkout",
+        )
+    if len(delivery_address) > 500:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Delivery address must be 500 characters or fewer",
+        )
     cart_items = (
         db.query(CartItem)
         .filter(
@@ -1020,7 +1058,41 @@ def create_order(
             detail="Order confirmation required before placing order",
         )
 
-    restaurant = db.get(Restaurant, cart_items[0].restaurant_id)
+    restaurant_ids: set[str] = set()
+    trusted_cart_items: list[tuple[CartItem, Dish]] = []
+    for cart_item in cart_items:
+        if cart_item.quantity < 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cart contains an invalid quantity",
+            )
+        dish = db.get(Dish, cart_item.dish_id)
+        if dish is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cart dish {cart_item.dish_id} no longer exists",
+            )
+        canonical_restaurant_id = CANONICAL_DISH_RESTAURANT_IDS.get(
+            dish.id,
+            dish.restaurant_id,
+        )
+        if (
+            canonical_restaurant_id != dish.restaurant_id
+            or cart_item.restaurant_id != canonical_restaurant_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cart contains a historical dish/restaurant mismatch",
+            )
+        restaurant_ids.add(canonical_restaurant_id)
+        trusted_cart_items.append((cart_item, dish))
+    if len(restaurant_ids) != 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Single-restaurant cart enforced",
+        )
+
+    restaurant = db.get(Restaurant, next(iter(restaurant_ids)))
     if restaurant is None or not restaurant.is_open:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1032,10 +1104,7 @@ def create_order(
     total_price = 0.0
     max_prep_minutes = 0
 
-    for cart_item in cart_items:
-        dish = db.get(Dish, cart_item.dish_id)
-        if dish is None:
-            continue
+    for cart_item, dish in trusted_cart_items:
         unit_price = float(dish.price)
         line_total = unit_price * cart_item.quantity
         total_price += line_total
@@ -1057,34 +1126,40 @@ def create_order(
         request.user_lat,
         request.user_lng,
     )
-    order = Order(
-        id=uuid4().hex,
-        session_id=request.session_id,
-        restaurant_id=restaurant.id,
-        items_json=items_json,
-        delivery_address=request.delivery_address,
-        user_lat=request.user_lat,
-        user_lng=request.user_lng,
-        total_price=total_price,
-        eta_minutes=eta_minutes,
-        status="PLACED",
-        created_at=datetime.now(UTC),
-    )
-
-    db.add(order)
-    db.flush()
-    (
-        db.query(CartItem)
-        .filter(
-            CartItem.session_id == request.session_id,
-            CartItem.user_id.is_(None),
+    try:
+        order = Order(
+            id=uuid4().hex,
+            session_id=request.session_id,
+            restaurant_id=restaurant.id,
+            items_json=items_json,
+            delivery_address=delivery_address,
+            user_lat=request.user_lat,
+            user_lng=request.user_lng,
+            total_price=total_price,
+            eta_minutes=eta_minutes,
+            status="PLACED",
+            created_at=datetime.now(UTC),
         )
-        .delete(synchronize_session=False)
-    )
-    db.commit()
-    db.refresh(order)
 
-    return _order_response(order)
+        db.add(order)
+        db.flush()
+        (
+            db.query(CartItem)
+            .filter(
+                CartItem.session_id == request.session_id,
+                CartItem.user_id.is_(None),
+            )
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+        db.refresh(order)
+        return _order_response(order)
+    except Exception as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Order could not be persisted",
+        ) from error
 
 
 @app.get("/orders/{order_id}", response_model=OrderResponse)
