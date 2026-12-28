@@ -1,6 +1,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
 } from "react";
@@ -142,6 +143,14 @@ export default function App() {
   const [secondConfirmed, setSecondConfirmed] = useState(false);
   const [trackedOrderId, setTrackedOrderId] = useState("");
   const [trackedOrder, setTrackedOrder] = useState<Order | null>(null);
+  const [trackedOrderError, setTrackedOrderError] = useState("");
+  const [cartLoading, setCartLoading] = useState(false);
+  const [cartError, setCartError] = useState("");
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState("");
+  const [notice, setNotice] = useState("");
+  const placingOrder = useRef(false);
+  const lastTrackedStatus = useRef<{ id: string; status: string } | null>(null);
 
   useEffect(() => {
     if (authStatus === "unauthenticated") {
@@ -151,22 +160,56 @@ export default function App() {
       setUsual(null);
       setTrackedOrderId("");
       setTrackedOrder(null);
-      setUsual(null);
+      setTrackedOrderError("");
+      setCartLoading(false);
+      setCartError("");
+      setOrdersError("");
+      setOrdersLoading(false);
+      setNotice("");
+      lastTrackedStatus.current = null;
       return;
     }
     if (authStatus !== "authenticated" || !user) return;
     let active = true;
-    void Promise.all([getCart(), getOrders(), getUsualOrder()])
-      .then(([currentCart, currentOrders, currentUsual]) => {
-        if (!active) return;
-        setProfile(user.profile);
-        setCart(currentCart);
-        setOrders(currentOrders);
-        setUsual(currentUsual);
+    setProfile(user.profile);
+    setCartLoading(true);
+    setCartError("");
+    setOrdersLoading(true);
+    setOrdersError("");
+    void getCart()
+      .then((currentCart) => {
+        if (active) setCart(currentCart);
       })
       .catch((caught) => {
-        if (!active) return;
-        setError(caught instanceof Error ? caught.message : "Session expired");
+        if (active) {
+          setCartError(caught instanceof Error ? caught.message : "Cart is unavailable.");
+        }
+      })
+      .finally(() => {
+        if (active) setCartLoading(false);
+      });
+    void getOrders()
+      .then((currentOrders) => {
+        if (active) setOrders(currentOrders);
+      })
+      .catch((caught) => {
+        if (active) {
+          setOrdersError(
+            caught instanceof Error
+              ? caught.message
+              : "Order history could not be loaded.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setOrdersLoading(false);
+      });
+    void getUsualOrder()
+      .then((currentUsual) => {
+        if (active) setUsual(currentUsual);
+      })
+      .catch((caught) => {
+        if (active) setError(caught instanceof Error ? caught.message : "Usual order is unavailable.");
       });
     return () => {
       active = false;
@@ -213,9 +256,25 @@ export default function App() {
     const poll = async (): Promise<void> => {
       try {
         const order = await getOrder(trackedOrderId);
-        if (active) setTrackedOrder(order);
+        if (!active) return;
+        const previous = lastTrackedStatus.current;
+        if (previous?.id === order.id && previous.status !== order.status) {
+          setNotice(`Order ${order.id} updated: ${order.status.replaceAll("_", " ")}.`);
+        }
+        lastTrackedStatus.current = { id: order.id, status: order.status };
+        setTrackedOrder(order);
+        setOrders((currentOrders) => currentOrders.map(
+          (existing) => existing.id === order.id ? order : existing,
+        ));
+        setTrackedOrderError("");
       } catch (caught) {
-        if (active) setError(caught instanceof Error ? caught.message : "Tracking unavailable");
+        if (active) {
+          setTrackedOrderError(
+            caught instanceof Error
+              ? `Tracking unavailable: ${caught.message}`
+              : "Order tracking is unavailable. Retrying…",
+          );
+        }
       }
     };
     void poll();
@@ -333,11 +392,49 @@ export default function App() {
     }
   }
 
+  async function refreshCart(): Promise<void> {
+    setCartLoading(true);
+    setCartError("");
+    try {
+      setCart(await getCart());
+    } catch (caught) {
+      setCartError(caught instanceof Error ? caught.message : "Cart is unavailable.");
+    } finally {
+      setCartLoading(false);
+    }
+  }
+
+  async function refreshTrackedOrder(orderId = trackedOrderId): Promise<void> {
+    if (!orderId) return;
+    setTrackedOrderError("");
+    try {
+      const order = await getOrder(orderId);
+      setTrackedOrder(order);
+      setOrders((currentOrders) => currentOrders.map(
+        (existing) => existing.id === order.id ? order : existing,
+      ));
+      lastTrackedStatus.current = { id: order.id, status: order.status };
+    } catch (caught) {
+      setTrackedOrderError(
+        caught instanceof Error
+          ? `Tracking unavailable: ${caught.message}`
+          : "Order tracking is unavailable.",
+      );
+    }
+  }
+
   function handleLogout(): void {
     authLogout();
     setProfile(EMPTY_PROFILE);
     setCart(null);
+    setCartError("");
     setOrders([]);
+    setOrdersError("");
+    setNotice("");
+    setTrackedOrderId("");
+    setTrackedOrder(null);
+    setTrackedOrderError("");
+    lastTrackedStatus.current = null;
     setPage("home");
   }
 
@@ -450,10 +547,27 @@ export default function App() {
     }
   }
 
+  async function refreshOrderHistory(): Promise<void> {
+    setOrdersLoading(true);
+    setOrdersError("");
+    try {
+      setOrders(await getOrders());
+    } catch (caught) {
+      const message = caught instanceof Error
+        ? caught.message
+        : "Order history is unavailable.";
+      setOrdersError(message);
+    } finally {
+      setOrdersLoading(false);
+    }
+  }
+
   async function handlePlace(): Promise<void> {
-    if (!preview) return;
+    if (!preview || placingOrder.current) return;
+    placingOrder.current = true;
     setBusy(true);
     setError("");
+    setNotice("");
     try {
       const result = await placeOrder({
         confirmation_id: preview.confirmation_id,
@@ -461,14 +575,44 @@ export default function App() {
       });
       setCheckoutOpen(false);
       setPreview(null);
-      setCart(await getCart());
-      const order = await getOrder(result.order_id);
-      setTrackedOrderId(order.id);
-      setTrackedOrder(order);
-      setOrders(await getOrders());
+      setCart(null);
+      lastTrackedStatus.current = {
+        id: result.order_id,
+        status: result.status,
+      };
+      setTrackedOrderId(result.order_id);
+      setTrackedOrder(null);
+      setTrackedOrderError("");
+      setNotice(
+        `Order ${result.order_id} was placed. Current status: ${result.status.replaceAll("_", " ")}. Estimated delivery: ${result.eta_minutes} minutes.`,
+      );
       setPage("orders");
+      await Promise.all([
+        refreshOrderHistory(),
+        refreshTrackedOrder(result.order_id),
+      ]);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Order could not be placed");
+    } finally {
+      placingOrder.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function handleCancel(orderId: string): Promise<void> {
+    setBusy(true);
+    setError("");
+    try {
+      const updatedOrder = await cancelOrder(orderId);
+      setTrackedOrder(updatedOrder);
+      lastTrackedStatus.current = {
+        id: updatedOrder.id,
+        status: updatedOrder.status,
+      };
+      setNotice(`Order ${orderId} was cancelled.`);
+      await refreshOrderHistory();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not cancel order");
     } finally {
       setBusy(false);
     }
@@ -584,7 +728,12 @@ export default function App() {
       if (transcript) setGenieMessage(transcript);
     };
     recognition.onerror = (event) => {
-      setError(`Voice input failed: ${event.error}`);
+      const message = {
+        "not-allowed": "Allow microphone access to use voice input.",
+        "no-speech": "I didn't hear anything. Please try speaking again.",
+        network: "Voice input is temporarily unavailable. Please try again.",
+      }[event.error] ?? "Voice input didn't work. Please try again.";
+      setError(message);
       setListening(false);
     };
     recognition.onend = () => setListening(false);
@@ -597,9 +746,17 @@ export default function App() {
       setError("Spoken responses are not supported in this browser.");
       return;
     }
+    const response = genieResponse.assistant_message.trim();
+    if (
+      !response ||
+      /traceback|stack trace|internal server error|exception|sqlalchemy|error:\s|\{\s*"|http \d{3}/i.test(response)
+    ) {
+      setError("I couldn't prepare a clear spoken response. Please try again.");
+      return;
+    }
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(
-      genieResponse.assistant_message,
+      response.replace(/[*_`#]/g, "").replace(/\s+/g, " "),
     );
     utterance.lang = "en-IN";
     window.speechSynthesis.speak(utterance);
@@ -643,6 +800,7 @@ export default function App() {
       />
 
       {error && <div className="global-error" role="alert">{error}</div>}
+      {notice && <div className="global-notice" role="status">{notice}</div>}
 
       {page === "home" && (
         <Home
@@ -682,12 +840,15 @@ export default function App() {
       {page === "cart" && (
         <CartPage
           cart={cart}
-          busy={busy}
+          busy={busy || cartLoading}
+          loading={cartLoading}
+          error={cartError}
           onQuantity={handleQuantity}
           onRemove={handleRemove}
           onClear={handleClearCart}
           onCheckout={handlePreview}
           onExplore={() => setPage("explore")}
+          onRefresh={() => void refreshCart()}
         />
       )}
 
@@ -716,20 +877,26 @@ export default function App() {
         <OrdersPage
           orders={orders}
           trackedOrder={trackedOrder}
+          trackedOrderError={trackedOrderError}
+          loading={ordersLoading}
+          error={ordersError}
+          onRefresh={() => {
+            void Promise.all([
+              refreshOrderHistory(),
+              refreshTrackedOrder(),
+            ]);
+          }}
+          onRetryTracking={() => void refreshTrackedOrder()}
           onTrack={(order) => {
+            lastTrackedStatus.current = {
+              id: order.id,
+              status: order.status,
+            };
             setTrackedOrderId(order.id);
             setTrackedOrder(order);
+            setTrackedOrderError("");
           }}
-          onCancel={async (orderId) => {
-            setBusy(true);
-            try {
-              await cancelOrder(orderId);
-              setOrders(await getOrders());
-              setTrackedOrder(await getOrder(orderId));
-            } finally {
-              setBusy(false);
-            }
-          }}
+          onCancel={(orderId) => void handleCancel(orderId)}
         />
       )}
 
@@ -1114,30 +1281,43 @@ function Explore({
 function CartPage({
   cart,
   busy,
+  loading,
+  error,
   onQuantity,
   onRemove,
   onClear,
   onCheckout,
   onExplore,
+  onRefresh,
 }: {
   cart: Cart | null;
   busy: boolean;
+  loading: boolean;
+  error: string;
   onQuantity: (dishId: string, quantity: number) => void;
   onRemove: (dishId: string) => void;
   onClear: () => void;
   onCheckout: () => void;
   onExplore: () => void;
+  onRefresh: () => void;
 }) {
   return (
     <section className="content-page cart-page">
       <div className="page-heading"><p className="eyebrow">YOUR CART</p><h1>Review your meal</h1></div>
+      {loading && <p className="empty" role="status">Loading your cart…</p>}
+      {error && (
+        <div className="error" role="alert">
+          <p>{error}</p>
+          <button className="secondary" onClick={onRefresh}>Retry cart</button>
+        </div>
+      )}
       {!cart?.items.length ? (
-        <div className="empty-state">
+        !loading && !error && <div className="empty-state">
           <h2>Your cart is empty</h2>
           <p>Add a dish from a real restaurant menu.</p>
           <button className="primary" onClick={onExplore}>Browse restaurants</button>
         </div>
-      ) : (
+      ) : !loading && !error && (
         <div className="cart-layout">
           <div className="cart-items">
             {cart.items.map((item) => (
@@ -1370,11 +1550,21 @@ function GeniePage({
 function OrdersPage({
   orders,
   trackedOrder,
+  trackedOrderError,
+  loading,
+  error,
+  onRefresh,
+  onRetryTracking,
   onTrack,
   onCancel,
 }: {
   orders: Order[];
   trackedOrder: Order | null;
+  trackedOrderError: string;
+  loading: boolean;
+  error: string;
+  onRefresh: () => void;
+  onRetryTracking: () => void;
   onTrack: (order: Order) => void;
   onCancel: (orderId: string) => void;
 }) {
@@ -1389,12 +1579,27 @@ function OrdersPage({
               <span key={step} className={ORDER_STEPS.indexOf(step) <= ORDER_STEPS.indexOf(trackedOrder.status as (typeof ORDER_STEPS)[number]) ? "complete" : ""}>{step.replaceAll("_", " ")}</span>
             ))}
           </div>
+          {trackedOrderError && <p className="error" role="status">{trackedOrderError}</p>}
+          {trackedOrderError && <button className="secondary" onClick={onRetryTracking}>Retry tracking</button>}
           {["PLACED", "ACCEPTED", "PREPARING"].includes(trackedOrder.status) && (
             <button className="secondary" onClick={() => onCancel(trackedOrder.id)}>Cancel order</button>
           )}
         </div>
       )}
+      {!trackedOrder && trackedOrderError && (
+        <div className="error" role="alert">
+          <p>{trackedOrderError}</p>
+          <button className="secondary" onClick={onRetryTracking}>Retry tracking</button>
+        </div>
+      )}
       <div className="order-list">
+        {loading && <p className="empty" role="status">Loading your order history…</p>}
+        {error && (
+          <div className="error" role="alert">
+            <p>{error}</p>
+            <button className="secondary" onClick={onRefresh}>Retry</button>
+          </div>
+        )}
         {orders.map((order) => (
           <article key={order.id}>
             <div><strong>{order.id}</strong><span>{order.status}</span></div>
@@ -1403,7 +1608,7 @@ function OrdersPage({
             <button className="text-button" onClick={() => onTrack(order)}>Track</button>
           </article>
         ))}
-        {!orders.length && <p className="empty">No orders yet.</p>}
+        {!loading && !error && !orders.length && <p className="empty">No orders yet.</p>}
       </div>
     </section>
   );
