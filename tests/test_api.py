@@ -1,3 +1,4 @@
+import csv
 import json
 from pathlib import Path
 
@@ -6,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import Dish, Restaurant
+from app.models import CartItem, Dish, Restaurant
 from app.assets import (
     ASSET_DIR,
     dish_category,
@@ -43,6 +44,70 @@ def test_seeding_counts_and_exact_ids() -> None:
         assert db.query(Dish).count() == len(dish_records)
         assert db.get(Restaurant, "R001") is not None
         assert db.get(Dish, "D0001") is not None
+
+
+def test_dish_restaurant_assignments_match_authoritative_csv() -> None:
+    with (DATA_DIR / "dishes.csv").open(
+        encoding="utf-8",
+        newline="",
+    ) as dishes_csv:
+        csv_records = list(csv.DictReader(dishes_csv))
+    json_records = json.loads(
+        (DATA_DIR / "dishes.json").read_text(encoding="utf-8")
+    )
+    csv_by_id = {record["id"]: record for record in csv_records}
+    json_by_id = {record["id"]: record for record in json_records}
+    csv_assignments = {
+        record["id"]: record["restaurant_id"] for record in csv_records
+    }
+    json_assignments = {
+        record["id"]: record["restaurant_id"] for record in json_records
+    }
+
+    assert len(csv_assignments) == len(json_assignments) == 3000
+    assert csv_assignments == json_assignments
+    assert csv_assignments["D0001"] == "R001"
+    for first_id, second_id in (("D0763", "D0774"), ("D2284", "D2286")):
+        assert {
+            key: value
+            for key, value in csv_by_id[first_id].items()
+            if key != "id"
+        } == {
+            key: value
+            for key, value in csv_by_id[second_id].items()
+            if key != "id"
+        }
+        assert {
+            key: value
+            for key, value in json_by_id[first_id].items()
+            if key != "id"
+        } == {
+            key: value
+            for key, value in json_by_id[second_id].items()
+            if key != "id"
+        }
+
+
+def test_restaurant_names_and_cuisines_match_authoritative_csv() -> None:
+    with (DATA_DIR / "restaurants.csv").open(
+        encoding="utf-8",
+        newline="",
+    ) as restaurants_csv:
+        csv_records = list(csv.DictReader(restaurants_csv))
+    json_records = json.loads(
+        (DATA_DIR / "restaurants.json").read_text(encoding="utf-8")
+    )
+    csv_labels = {
+        record["id"]: (record["name"], record["cuisine"])
+        for record in csv_records
+    }
+    json_labels = {
+        record["id"]: (record["name"], record["cuisine"])
+        for record in json_records
+    }
+
+    assert len(csv_labels) == len(json_labels) == 120
+    assert csv_labels == json_labels
 
 
 def test_health_returns_seed_counts(client: TestClient) -> None:
@@ -91,6 +156,16 @@ def test_add_to_cart_succeeds(client: TestClient) -> None:
     assert cart["restaurant"]["id"] == "R001"
     assert cart["items"][0]["dish_id"] == "D0001"
     assert cart["subtotal"] == 343
+    with SessionLocal() as db:
+        dish = db.get(Dish, "D0001")
+        cart_item = (
+            db.query(CartItem)
+            .filter(CartItem.session_id == "test-cart")
+            .one()
+        )
+        assert dish is not None
+        assert dish.restaurant_id == "R001"
+        assert cart_item.restaurant_id == dish.restaurant_id
 
 
 def test_closed_restaurant_cannot_be_added(client: TestClient) -> None:
@@ -202,17 +277,29 @@ def test_exact_duplicate_dishes_are_removed_from_menu_only(
     data_records = json.loads(
         (DATA_DIR / "dishes.json").read_text(encoding="utf-8")
     )
-    exact_duplicate_ids = {"D0763", "D0774", "D2284", "D2286"}
-    assert all(
-        record["id"] in exact_duplicate_ids
-        for record in data_records
-        if record["id"] in exact_duplicate_ids
-    )
+    dishes_by_id = {record["id"]: record for record in data_records}
+    for first_id, second_id in (("D0763", "D0774"), ("D2284", "D2286")):
+        first = {
+            key: value
+            for key, value in dishes_by_id[first_id].items()
+            if key != "id"
+        }
+        second = {
+            key: value
+            for key, value in dishes_by_id[second_id].items()
+            if key != "id"
+        }
+        assert first == second
+
+    assert dishes_by_id["D0003"]["name"] == dishes_by_id["D0004"]["name"]
+    assert dishes_by_id["D0003"] != dishes_by_id["D0004"]
 
     r031 = client.get("/restaurants/R031/menu")
     r092 = client.get("/restaurants/R092/menu")
+    r001 = client.get("/restaurants/R001/menu")
     assert r031.status_code == 200
     assert r092.status_code == 200
+    assert r001.status_code == 200
     assert sum(
         1 for dish in r031.json()["dishes"]
         if dish["id"] in {"D0763", "D0774"}
@@ -221,6 +308,9 @@ def test_exact_duplicate_dishes_are_removed_from_menu_only(
         1 for dish in r092.json()["dishes"]
         if dish["id"] in {"D2284", "D2286"}
     ) == 1
+    assert {"D0003", "D0004"} <= {
+        dish["id"] for dish in r001.json()["dishes"]
+    }
 
 
 def test_asset_helpers_cover_variants_without_fuzzy_mapping() -> None:
